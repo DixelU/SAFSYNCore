@@ -97,6 +97,24 @@ public:
 	}
 };
 
+// Cheap, repeated messages can fill the base allowance long before the block
+// deadline. Recheck the time and the audio reserve after each extra batch.
+struct LiveDispatchBudget
+{
+	static constexpr size_t base = 65536;
+	static constexpr size_t maximum = 4 * base;
+	static constexpr size_t increment = 4096;
+	size_t limit = base;
+
+	bool extend(bool ready, size_t buffered, size_t capacity, double elapsed_blocks) noexcept
+	{
+		if (!ready || buffered * 2 < capacity || elapsed_blocks >= 0.75 || limit >= maximum)
+			return false;
+		limit = (std::min)(limit + increment, maximum);
+		return true;
+	}
+};
+
 // Single-owner staging for timed MIDI events. Storage grows up to the existing
 // pending-event limit and is reused across bursts, without per-event nodes.
 template<class T> class PendingQueue

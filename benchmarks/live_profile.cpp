@@ -1,13 +1,13 @@
 // Replays a real MIDI file against a real sound bank without an audio device.
 //
-// The default mode drives the engine the way BufferedSynth's live producer does
+// The default mode uses the live producer's fixed base allowance
 // (block-quantized dispatch, then one render call per block) and reports where
 // each block's time goes. Its numbers are throughput: a realtime factor below
 // one means the live producer cannot keep up.
 // --all-events profiles the entire selected window without the live dispatch
 // ceiling. --single-event keeps each event's tick but disables MIDI batching.
 //
-// --live runs the real BufferedSynth instead: a sender submits the events at
+// --live runs BufferedSynth with adaptive dispatch. A sender submits events at
 // their wall-clock times, as a file player does, and a consumer reads audio at
 // the device rate. It reports what a listener would get: underruns and how far
 // the sender is pushed behind. --shed turns on overload note shedding. Events
@@ -15,6 +15,7 @@
 
 #include "core.h"
 #include "playback.h"
+#include "playback_queue.h"
 #include "smf.h"
 
 #include <algorithm>
@@ -135,7 +136,7 @@ int profile_blocks(const Options& options, const safsyn::Soundfont& bank,
 	std::array<uint32_t, 4096> batch{};
 	struct QueuedEvent { uint32_t message; uint64_t tick; };
 	std::vector<QueuedEvent> queued;
-	queued.reserve(65536);
+	queued.reserve(safsyn::detail::LiveDispatchBudget::base);
 
 	std::cout << "threads,audio_s,dispatch_s,render_s,realtime_factor,dispatch_share,"
 		"busy_cores,late_blocks,blocks,worst_block_ms,events,peak_block_events,"
@@ -177,7 +178,7 @@ int profile_blocks(const Options& options, const safsyn::Soundfont& bank,
 			// Keep parsing and event counting outside the measured interval.
 			queued.clear();
 			while (has_event && next.sample <= cursor && next.sample < last_frame &&
-				(options.all_events || queued.size() < 65536))
+				(options.all_events || queued.size() < safsyn::detail::LiveDispatchBudget::base))
 			{
 				if (next.event.kind == safsyn::SmfEventKind::Channel)
 				{
@@ -277,7 +278,8 @@ int play_live(const Options& options, std::shared_ptr<const safsyn::Soundfont> b
 	const uint64_t last_frame = first_frame +
 		static_cast<uint64_t>(options.duration_seconds * options.sample_rate);
 	std::cout << "threads,audio_s,underruns,underrun_ms,sender_late_ms,sender_blocked_ms,"
-		"overloaded_share,peak_render_load,events,shed_notes,peak_cohorts,late_events,margin_ms\n";
+		"overloaded_share,peak_render_load,events,shed_notes,peak_cohorts,late_events,margin_ms,"
+		"peak_block_events,limited_blocks\n";
 	for (const size_t threads : options.threads)
 	{
 		safsyn::PlaybackOptions playback;
@@ -384,7 +386,8 @@ int play_live(const Options& options, std::shared_ptr<const safsyn::Soundfont> b
 			<< ',' << peak_load << ',' << events
 			<< ',' << after.shed_notes - before.shed_notes << ',' << peak_cohorts
 			<< ',' << after.late_midi_events - before.late_midi_events
-			<< ',' << after.live_margin_ms << std::endl;
+			<< ',' << after.live_margin_ms << ',' << after.live_peak_block_events
+			<< ',' << after.live_limited_blocks - before.live_limited_blocks << std::endl;
 	}
 	return 0;
 }

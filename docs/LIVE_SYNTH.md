@@ -182,8 +182,17 @@ block-start dispatch was 6 dB louder in error than in signal.
   reuses contiguous storage, avoiding one allocation per event slot on MSVC.
   It is bounded
   at eight times the queue capacity; beyond that the queue reports `Full` again.
-  At most 65,536 events are dispatched per block. Extreme bursts beyond that
-  play from the next block on.
+- Live dispatch starts each block with a budget of 65,536 messages. After
+  startup, cheap bursts can use additional batches of 4,096 while the audio
+  ring is at least half full and less than 75% of the block period has elapsed.
+  The time check includes queue draining and synth work since the block began.
+  The hard ceiling is 262,144 messages per block. Remaining events stay in
+  order for the next block. A costly batch can still overrun the audio deadline.
+  `PlaybackStats::live_peak_block_events` records the most messages dispatched
+  in one block. `live_limited_blocks` counts blocks that deferred
+  already-due messages. The live profiler reports these as `peak_block_events`
+  and `limited_blocks`. Its offline mode keeps the fixed base budget for
+  repeatable comparisons unless `--all-events` is set.
 - A live session raises the Windows timer resolution to 1 ms, as MIDI drivers
   such as OmniMIDI do. At the default 15.6 ms tick, producer wake-ups and any
   sleep-paced host sender run in 15.6 ms bursts.

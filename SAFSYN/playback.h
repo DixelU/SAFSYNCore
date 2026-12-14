@@ -61,6 +61,8 @@ struct PlaybackStats
 	uint64_t late_midi_events = 0; // Timed live events that arrived after their frame.
 	double live_margin_ms = 0.0; // Current adaptive part of the live event delay.
 	uint32_t live_grid_frames = 0; // Current live event grid; 0 before the first block.
+	size_t live_peak_block_events = 0; // Most live messages dispatched in a single block.
+	uint64_t live_limited_blocks = 0; // Blocks that left due events pending at the dispatch limit.
 	uint64_t midi_recoveries = 0;
 	uint64_t safety_clamped_samples = 0;
 	size_t active_voices = 0;

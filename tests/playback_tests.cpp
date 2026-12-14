@@ -185,6 +185,48 @@ void file_timing_test()
 	for (size_t i = 0; i < (std::min)(audio.size(), other.size()); ++i)
 		check(audio[i] == other[i], "scalar sample sequence changes with producer block size");
 }
+void live_dispatch_budget_test()
+{
+	using Budget = safsyn::detail::LiveDispatchBudget;
+	Budget budget;
+	check(budget.limit == 65536, "unexpected initial live allowance");
+	check(!budget.extend(false, 4096, 4096, 0.0), "extended during initial buffering");
+	check(!budget.extend(true, 2047, 4096, 0.1), "extended with a low audio reserve");
+	check(!budget.extend(true, 4096, 4096, 0.75), "extended after the dispatch deadline");
+	check(budget.limit == Budget::base, "a refused extension changed the allowance");
+	check(budget.extend(true, 2048, 4096, 0.5), "unused block time could not absorb a burst");
+	check(budget.limit == Budget::base + Budget::increment, "extension skipped the next time check");
+	check(!budget.extend(true, 4096, 4096, 1.0), "a previous extension ignored the deadline");
+	for (size_t i = 0; i < Budget::maximum / Budget::increment; ++i)
+		budget.extend(true, 4096, 4096, 0.0);
+	check(budget.limit == 262144 && !budget.extend(true, 4096, 4096, 0.0),
+		"live dispatch exceeded the hard limit");
+
+	// Fill the ring first. Free exactly one block so a spill cannot hide
+	// behind a second render. A long block keeps the test off tight timers.
+	auto config = options();
+	config.sample_rate = 8000;
+	config.block_frames = 8192;
+	config.buffer_frames = 4 * config.block_frames;
+	config.live_event_grid_frames = 0;
+	safsyn::BufferedSynth synth(bank(), config);
+	synth.start();
+	auto full = [&] { return synth.stats().buffered_frames == config.buffer_frames; };
+	await(full);
+	std::vector<uint32_t> burst(160000, 0xfe);
+	burst.back() = 0x00643c90;
+	safsyn::MidiEnqueueResult result{};
+	check(synth.try_enqueue_short_messages(burst, 42, {}, result) == burst.size(),
+		"cheap live burst did not fit in the MIDI queue");
+	std::vector<float> block(config.block_frames * 2);
+	check(synth.read_audio(block.data(), config.block_frames) == config.block_frames, "read one block");
+	await(full);
+	synth.stop();
+	const auto stats = synth.stats();
+	check(stats.live_peak_block_events == burst.size() && stats.live_limited_blocks == 0 &&
+		stats.scheduled_events == burst.size() && stats.active_voices == 1,
+		"cheap burst did not reach the final note in one block");
+}
 void analytic_tick_queue_test()
 {
 	using Result = safsyn::MidiEnqueueResult;
@@ -210,6 +252,8 @@ void analytic_tick_queue_test()
 		check(synth.read_audio(audio.data(), 256) == 256, "two burst blocks rendered");
 		synth.stop();
 		check(synth.stats().error.empty(), "analytic queue render failed");
+		check(synth.stats().live_peak_block_events == 65536 && synth.stats().live_limited_blocks == 1,
+			"the startup burst must carry exactly one event into the next block");
 		for (size_t i = 0; i < 256; ++i)
 			check(std::abs(audio[i + 256] - 2.0f * audio[i]) < 1e-6f,
 				"same-tick unisons changed phase across a live queue render boundary");
@@ -611,7 +655,7 @@ int main()
 		pending_queue_test(); ring_test(); file_timing_test(); parallel_test(); live_recovery_test(); lifecycle_and_limiter_test();
 		file_sender_backpressure_test(); phase_preparation_test();
 		note_gate_test(); shedding_test();
-		analytic_tick_queue_test();
+		live_dispatch_budget_test(); analytic_tick_queue_test();
 		live_timeline_test(); timed_live_test();
 		std::cout << "Playback: concurrent queues, sample timing, dense bursts, workers, overflow, underruns, limiter, lifecycle passed\n";
 		return 0;

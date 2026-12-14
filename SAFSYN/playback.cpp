@@ -252,14 +252,20 @@ struct BufferedSynth::Impl
 					pending.push_back({frame, event.tick, event.message, event.master});
 				}
 			};
-			// Bound dispatch per block so a runaway live sender cannot starve
-			// audio forever; the rest plays from the next block on.
-			constexpr size_t live_dispatch_limit = 65536;
-			auto dispatch_live = [&](size_t& dispatched) {
+			auto dispatch_live = [&](size_t& dispatched, detail::LiveDispatchBudget& budget,
+				MidiClock::time_point started_at) {
 				size_t count = 0;
-				while (!pending.empty() && grid_frame(pending.front().frame) <= cursor &&
-					dispatched < live_dispatch_limit && !stopping.load())
+				while (!pending.empty() && grid_frame(pending.front().frame) <= cursor && !stopping.load())
 				{
+					if (dispatched == budget.limit)
+					{
+						// Charge the synth work too, including any partial batch.
+						dispatch(count);
+						const auto elapsed = std::chrono::duration<double>(MidiClock::now() - started_at);
+						if (!budget.extend(ready.load(std::memory_order_relaxed), audio.size(), audio.capacity(),
+							elapsed.count() * options.sample_rate / options.block_frames))
+							break;
+					}
 					const PendingEvent& event = pending.front();
 					if (event.tick != batch_tick)
 					{
@@ -347,12 +353,14 @@ struct BufferedSynth::Impl
 					}
 					drain_live();
 				}
+				// All event frames in a block share one budget and one clock.
+				detail::LiveDispatchBudget budget;
 				size_t live_dispatched = 0;
 				uint32_t frames = 0;
 				while (frames < options.block_frames && !stopping.load())
 				{
 					if (!midi)
-						dispatch_live(live_dispatched);
+						dispatch_live(live_dispatched, budget, started_at);
 					if (midi && smf_cursor < smf_playback.size() &&
 						smf_playback[smf_cursor].sample <= cursor)
 					{
@@ -401,6 +409,9 @@ struct BufferedSynth::Impl
 				}
 				if (!midi)
 				{
+					current.live_peak_block_events = (std::max)(current.live_peak_block_events, live_dispatched);
+					if (live_dispatched == budget.limit && !pending.empty() && grid_frame(pending.front().frame) < cursor)
+						++current.live_limited_blocks;
 					timeline.advance(frames);
 					current.shed_notes = gate.shed_notes();
 					current.late_midi_events = timeline.late();
