@@ -779,11 +779,23 @@ struct CohortEngineState
 		{
 			if (cohorts.size() >= invalid_index)
 				return {};
-			index = static_cast<uint32_t>(cohorts.size());
-			if (steal_info.size() <= index) steal_info.resize(size_t{index} + 1);
-			cohorts.push_back({});
+			// Grow by slab to amortize vector reallocation. New slots are pushed
+			// onto the free list in reverse order so popping from the back yields
+			// ascending indices, preserving the same slot ordering as push_back.
+			static constexpr uint32_t slab_size = 256;
+			const uint32_t base = static_cast<uint32_t>(cohorts.size());
+			const size_t new_size = (std::min)(size_t{base} + slab_size, size_t{invalid_index});
+			cohorts.resize(new_size);
+			steal_info.resize(new_size);
+			for (size_t i = new_size; i-- > base; )
+				free_cohorts.push_back(static_cast<uint32_t>(i));
+			index = free_cohorts.back();
+			free_cohorts.pop_back();
+			auto& slot = cohorts[index];
+			if (++slot.generation == 0)
+				++slot.generation;
 		}
-		auto& slot = cohorts[index];
+			auto& slot = cohorts[index];
 		slot.cohort = std::move(cohort);
 		const auto& voice = slot.cohort;
 		steal_info[index] = {voice.phase.multiplicity, voice.oldest_serial, owner.stats_.rendered_frames,
@@ -820,9 +832,15 @@ struct CohortEngineState
 		{
 			if (logical_batches.size() >= invalid_index)
 				return {};
+			static constexpr uint32_t slab_size = 256;
+			const uint32_t base = static_cast<uint32_t>(logical_batches.size());
+			const size_t new_size = (std::min)(size_t{base} + slab_size, size_t{invalid_index});
+			logical_batches.resize(new_size);
+			for (size_t i = new_size; i-- > base; )
+				free_logical_batches.push_back(static_cast<uint32_t>(i));
+			index = free_logical_batches.back();
+			free_logical_batches.pop_back();
 			batch.links = links;
-			index = static_cast<uint32_t>(logical_batches.size());
-			logical_batches.push_back({});
 		}
 		auto& slot = logical_batches[index];
 		slot.batch = std::move(batch);
