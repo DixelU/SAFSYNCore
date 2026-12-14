@@ -64,10 +64,21 @@ float controller_amplitude(uint8_t msb, uint8_t lsb) noexcept
 }
 }
 
+// Both MIDI data bytes are seven bits. A key enters touched only when its
+// count goes from zero to one, so even a full batch needs no allocation.
+struct SynthEngine::PendingNoteOns
+{
+	static constexpr size_t key_count = 128 * 128;
+	std::array<uint64_t, key_count> counts{};
+	std::array<uint16_t, key_count> touched;
+	size_t size = 0;
+};
+
 SynthEngine::SynthEngine(uint32_t sample_rate, size_t voice_capacity)
 	: voices_((std::max)(voice_capacity, size_t{1})),
 	  cohort_engine_(std::make_unique<CohortEngine>()),
-	  sample_rate_((std::max)(sample_rate, uint32_t{1}))
+	  sample_rate_((std::max)(sample_rate, uint32_t{1})),
+	  pending_note_ons_(std::make_unique<PendingNoteOns[]>(16))
 {
 	reset();
 }
@@ -106,12 +117,6 @@ void SynthEngine::set_soundfont(const Soundfont* soundfont) noexcept
 	region_index_.reset();
 	for (auto& cache : gain_cache_) cache.clear();
 	for (auto& cache : filter_cache_) cache.clear();
-	for (size_t channel = 0; channel < pending_note_ons_.size(); ++channel)
-	{
-		auto& counts = pending_note_ons_[channel];
-		for (uint16_t key : pending_note_touched_[channel]) counts[key] = 0;
-		pending_note_touched_[channel].clear();
-	}
 	if (soundfont)
 		try { region_index_ = std::make_unique<RegionIndex>(*soundfont); }
 		catch (...) { /* Preserve playback via the reference scan if preparation fails. */ }
@@ -164,12 +169,6 @@ void SynthEngine::reset() noexcept
 	stats_ = {};
 	for (auto& cache : gain_cache_) cache.clear();
 	for (auto& cache : filter_cache_) cache.clear();
-	for (size_t channel = 0; channel < pending_note_ons_.size(); ++channel)
-	{
-		auto& counts = pending_note_ons_[channel];
-		for (uint16_t key : pending_note_touched_[channel]) counts[key] = 0;
-		pending_note_touched_[channel].clear();
-	}
 }
 
 void SynthEngine::silence_all() noexcept
@@ -402,6 +401,7 @@ detail::FilterCoefficients SynthEngine::filter_coefficients(const SampleRegion& 
 
 void SynthEngine::update_channel_filters(uint8_t channel) noexcept
 {
+	filter_cache_[channel].clear();
 	if (voice_model_ == VoiceModel::Cohorts)
 	{
 		if (cohort_engine_)
@@ -636,6 +636,8 @@ uint32_t SynthEngine::gain_ramp_frames() const noexcept
 void SynthEngine::update_channel_voice_gains(uint8_t channel, float previous_amplitude,
 	bool pan_changed) noexcept
 {
+	if (pan_changed)
+		gain_cache_[channel].clear();
 	if (voice_model_ == VoiceModel::Cohorts)
 	{
 		if (cohort_engine_)
@@ -735,7 +737,6 @@ void SynthEngine::control_change(uint8_t channel, uint8_t controller, uint8_t va
 		const int pan14 = (state.controllers[10] << 7) | state.controllers[42];
 		state.pan = pan14 < 8192 ? (pan14 - 8192) / 8192.0f :
 			(pan14 - 8192) / 8191.0f;
-		gain_cache_[channel].clear();
 		break;
 	}
 	case 11:
@@ -752,7 +753,6 @@ void SynthEngine::control_change(uint8_t channel, uint8_t controller, uint8_t va
 		const int pan14 = (state.controllers[10] << 7) | state.controllers[42];
 		state.pan = pan14 < 8192 ? (pan14 - 8192) / 8192.0f :
 			(pan14 - 8192) / 8191.0f;
-		gain_cache_[channel].clear();
 		break;
 	}
 	case 43:
@@ -779,7 +779,6 @@ void SynthEngine::control_change(uint8_t channel, uint8_t controller, uint8_t va
 	case 71:
 	case 74:
 		update_channel_filters(channel);
-		filter_cache_[channel].clear();
 		break;
 	case 72:
 		update_channel_releases(channel);
@@ -930,40 +929,23 @@ void SynthEngine::consume_short_message(uint32_t message) noexcept
 
 void SynthEngine::flush_pending_note_ons(uint8_t channel, uint8_t note) noexcept
 {
-	auto& counts = pending_note_ons_[channel];
-	auto& touched = pending_note_touched_[channel];
-	if (touched.empty())
+	auto& pending = pending_note_ons_[channel];
+	if (pending.size == 0)
 		return;
-	if (note == 0xff)
+	size_t kept = 0;
+	for (size_t i = 0; i < pending.size; ++i)
 	{
-		for (uint16_t key : touched)
-			if (const uint64_t count = counts[key])
-			{
-				counts[key] = 0;
-				note_on_batch(channel, static_cast<uint8_t>(key >> 8),
-				static_cast<uint8_t>(key & 0xff), count);
-			}
-		touched.clear();
-	}
-	else
-	{
-		for (size_t read = 0; read < touched.size(); )
+		const uint16_t key = pending.touched[i];
+		const auto pitch = static_cast<uint8_t>(key >> 7);
+		if (note != 0xff && pitch != note)
 		{
-			const uint16_t key = touched[read];
-			if (static_cast<uint8_t>(key >> 8) == note)
-			{
-				if (const uint64_t count = counts[key])
-			{
-				counts[key] = 0;
-				note_on_batch(channel, static_cast<uint8_t>(key >> 8),
-					static_cast<uint8_t>(key & 0xff), count);
-			}
-			touched.erase(touched.begin() + read);
-			}
-			else
-				++read;
+			pending.touched[kept++] = key;
+			continue;
 		}
+		note_on_batch(channel, pitch, static_cast<uint8_t>(key & 0x7f), pending.counts[key]);
+		pending.counts[key] = 0;
 	}
+	pending.size = kept;
 }
 
 void SynthEngine::consume_short_messages(
@@ -990,10 +972,10 @@ void SynthEngine::consume_short_messages(
 		{
 			// Buffer for batch merging. Flushed on note-off for the same note,
 			// channel-state-changing control changes, or at the end of the block.
-			const uint16_t key = (static_cast<uint16_t>(data1) << 8) | data2;
-			auto& counts = pending_note_ons_[channel];
-		if (counts[key]++ == 0)
-			pending_note_touched_[channel].push_back(key);
+			const uint16_t key = (data1 << 7) | data2;
+			auto& pending = pending_note_ons_[channel];
+			if (pending.counts[key]++ == 0)
+				pending.touched[pending.size++] = key;
 			++index;
 			continue;
 		}

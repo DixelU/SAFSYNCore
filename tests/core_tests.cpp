@@ -844,7 +844,7 @@ void test_rpn_pitch_bend_sensitivity()
 		reference.set_voice_model(model);
 		engine.note_on(0, 60, 127);
 		reference.note_on(0, 60, 127);
-		std::array<float, 8> discarded{};
+		std::array<float, 6 * 2> discarded{};
 		engine.render_audio(discarded.data(), 4);
 		reference.render_audio(discarded.data(), 6);
 
@@ -929,6 +929,28 @@ void test_interpolation_pitch_and_stereo()
 	check(root_audio[4] > root_audio[2], "half-rate playback uses linear interpolation");
 	check(std::abs(octave_audio[2] - root_audio[4]) < 0.00001f,
 		"one octave raises the playback increment by two");
+}
+
+void test_batched_note_range()
+{
+	auto bank = make_constant_bank();
+	safsyn::SynthEngine engine(1000, 8);
+	engine.set_soundfont(&bank);
+	engine.set_voice_model(safsyn::VoiceModel::Cohorts);
+	// A stride of 256 aliases channel 0's note 64 with channel 1's note 0,
+	// and puts channel 15's note 127 past the end of the table.
+	constexpr std::array<uint32_t, 6> messages{
+		0x007f4090, 0x007f0091, 0x007f7f9f, 0x00013f9f, 0x007f7f9f, 0x00007f8f};
+	engine.consume_short_messages(messages.data(), messages.size());
+	std::array<float, 16> audio{};
+	engine.render_audio(audio.data(), 8);
+	check(engine.active_voice_count() == 4, "batched high note-off releases one duplicate");
+
+	constexpr std::array<uint32_t, 4> releases{
+		0x00004080, 0x00000081, 0x00007f9f, 0x00003f8f};
+	engine.consume_short_messages(releases.data(), releases.size());
+	engine.render_audio(audio.data(), 8);
+	check(engine.active_voice_count() == 0, "batched notes retain their channel and pitch");
 }
 
 void test_voice_stealing_and_midi_messages()
@@ -1255,6 +1277,7 @@ int main(int argc, char** argv)
 	test_rpn_pitch_bend_sensitivity();
 	test_determinism_and_block_invariance();
 	test_interpolation_pitch_and_stereo();
+	test_batched_note_range();
 	test_voice_stealing_and_midi_messages();
 	test_channel_preset_selection_and_stress_mode();
 	test_sf2_preset_loader(test_directory);

@@ -174,10 +174,11 @@ struct BufferedSynth::Impl
 			// never blocks on stream parsing during rendering.
 			struct SmfPlaybackEntry
 			{
+				enum class Kind { Timing, Channel, MasterVolume };
 				uint64_t sample = 0;
 				uint64_t tick = 0;
 				uint32_t message = 0;
-				bool master = false;
+				Kind kind = Kind::Timing;
 			};
 			std::vector<SmfPlaybackEntry> smf_playback;
 			size_t smf_cursor = 0;
@@ -281,37 +282,36 @@ struct BufferedSynth::Impl
 				dispatch(count);
 			};
 			if (midi)
-	{
-		ScheduledSmfStream temp_stream(*midi, options.sample_rate);
-		ScheduledSmfEvent event;
-		while (temp_stream.next(event))
-		{
-			if (event.event.kind == SmfEventKind::Channel)
 			{
-				smf_playback.push_back({
-					event.sample,
-					event.event.tick,
-					event.event.status | (uint32_t{event.event.data1} << 8) |
-						(uint32_t{event.event.data2} << 16),
-					false});
-			}
-			else if (event.event.kind == SmfEventKind::SystemExclusive)
-			{
-				uint16_t volume = 0;
-				if (decode_universal_master_volume(*midi, event.event, volume))
+				ScheduledSmfStream stream(*midi, options.sample_rate);
+				ScheduledSmfEvent next;
+				while (!stopping.load() && stream.next(next))
 				{
-					smf_playback.push_back({
-						event.sample,
-						event.event.tick,
-						0xFFFF0000 | volume,
-						true});
+					// Non-playing events still advance the timeline. In particular,
+					// EndOfTrack can occur well after the last channel message.
+					const auto& event = next.event;
+					SmfPlaybackEntry entry{next.sample, event.tick};
+					if (event.kind == SmfEventKind::Channel)
+					{
+						entry.kind = SmfPlaybackEntry::Kind::Channel;
+						entry.message = event.status | (uint32_t{event.data1} << 8) |
+							(uint32_t{event.data2} << 16);
+					}
+					else if (event.kind == SmfEventKind::SystemExclusive)
+					{
+						uint16_t volume = 0;
+						if (decode_universal_master_volume(*midi, event, volume))
+						{
+							entry.kind = SmfPlaybackEntry::Kind::MasterVolume;
+							entry.message = volume;
+						}
+					}
+					smf_playback.push_back(entry);
 				}
+				if (!stream.good())
+					throw std::runtime_error(stream.diagnostics().empty() ?
+						"MIDI stream failed" : stream.diagnostics().front().message);
 			}
-		}
-		if (!temp_stream.good())
-			throw std::runtime_error(temp_stream.diagnostics().empty() ?
-				"MIDI stream failed" : temp_stream.diagnostics().front().message);
-	}
 			auto sanitize = [&] {
 				for (float& sample : output)
 				{
@@ -354,11 +354,11 @@ struct BufferedSynth::Impl
 					if (!midi)
 						dispatch_live(live_dispatched);
 					if (midi && smf_cursor < smf_playback.size() &&
-			smf_playback[smf_cursor].sample <= cursor)
+						smf_playback[smf_cursor].sample <= cursor)
 					{
 						size_t count = 0;
 						while (smf_cursor < smf_playback.size() &&
-				smf_playback[smf_cursor].sample <= cursor && !stopping.load())
+							smf_playback[smf_cursor].sample <= cursor && !stopping.load())
 						{
 							const auto& entry = smf_playback[smf_cursor];
 							if (entry.tick != batch_tick)
@@ -367,9 +367,9 @@ struct BufferedSynth::Impl
 								batch_tick = entry.tick;
 							}
 							++current.scheduled_events;
-							if (!entry.master)
+							if (entry.kind == SmfPlaybackEntry::Kind::Channel)
 								batch[count++] = entry.message;
-							else
+							else if (entry.kind == SmfPlaybackEntry::Kind::MasterVolume)
 							{
 								dispatch(count);
 								engine.set_master_volume(static_cast<uint16_t>(entry.message));
@@ -382,7 +382,7 @@ struct BufferedSynth::Impl
 					}
 					if (midi && smf_cursor >= smf_playback.size() && !tail)
 					{
-							tail = true;
+						tail = true;
 						tail_end = cursor + uint64_t{options.maximum_tail_seconds} * options.sample_rate;
 						for (uint8_t ch = 0; ch < 16; ++ch)
 						{ engine.control_change(ch, 64, 0); engine.control_change(ch, 123, 0); }
@@ -390,8 +390,8 @@ struct BufferedSynth::Impl
 					if (tail && (cursor >= tail_end || !engine.has_active_audio())) break;
 					uint32_t count = options.block_frames - frames;
 					if (midi && smf_cursor < smf_playback.size())
-			count = static_cast<uint32_t>((std::min)(uint64_t{count},
-				smf_playback[smf_cursor].sample - cursor));
+						count = static_cast<uint32_t>((std::min)(uint64_t{count},
+							smf_playback[smf_cursor].sample - cursor));
 					if (!pending.empty() && grid_frame(pending.front().frame) > cursor)
 						count = static_cast<uint32_t>((std::min)(uint64_t{count},
 							grid_frame(pending.front().frame) - cursor));
