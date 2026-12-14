@@ -104,6 +104,9 @@ void SynthEngine::set_soundfont(const Soundfont* soundfont) noexcept
 	phase_processor_.clear();
 	soundfont_ = soundfont;
 	region_index_.reset();
+	for (auto& cache : gain_cache_) cache.clear();
+	for (auto& cache : filter_cache_) cache.clear();
+	for (auto& buffer : pending_note_ons_) buffer.clear();
 	if (soundfont)
 		try { region_index_ = std::make_unique<RegionIndex>(*soundfont); }
 		catch (...) { /* Preserve playback via the reference scan if preparation fails. */ }
@@ -154,6 +157,9 @@ void SynthEngine::reset() noexcept
 	next_serial_ = 1;
 	midi_tick_.reset();
 	stats_ = {};
+	for (auto& cache : gain_cache_) cache.clear();
+	for (auto& cache : filter_cache_) cache.clear();
+	for (auto& buffer : pending_note_ons_) buffer.clear();
 }
 
 void SynthEngine::silence_all() noexcept
@@ -260,6 +266,17 @@ double SynthEngine::compute_base_increment(const SampleRegion& region,
 void SynthEngine::compute_gains(const SampleRegion& region, uint8_t channel,
 	uint8_t velocity, float& left, float& right) const noexcept
 {
+	const uint64_t key = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&region)) << 32) |
+		static_cast<uint64_t>(velocity);
+	auto& channel_cache = gain_cache_[channel];
+	auto found = channel_cache.find(key);
+	if (found != channel_cache.end())
+	{
+		left = found->second[0];
+		right = found->second[1];
+		return;
+	}
+
 	const float combined_pan = std::clamp(region.pan + channels_[channel].pan,
 		-1.0f, 1.0f);
 	const double angle = (static_cast<double>(combined_pan) + 1.0) * pi * 0.25;
@@ -269,6 +286,8 @@ void SynthEngine::compute_gains(const SampleRegion& region, uint8_t channel,
 	const float base_gain = region.attenuation * velocity_amplitudes()[velocity] * stereo_gain;
 	left = base_gain * static_cast<float>(std::cos(angle));
 	right = base_gain * static_cast<float>(std::sin(angle));
+	try { channel_cache.emplace(key, std::array<float, 2>{left, right}); }
+	catch (...) {}
 }
 
 void SynthEngine::begin_envelope(Voice& voice) noexcept
@@ -344,6 +363,12 @@ float SynthEngine::release_coefficient(float seconds) const noexcept
 detail::FilterCoefficients SynthEngine::filter_coefficients(const SampleRegion& region,
 	uint8_t channel) const noexcept
 {
+	const uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&region));
+	auto& channel_cache = filter_cache_[channel];
+	auto found = channel_cache.find(key);
+	if (found != channel_cache.end())
+		return found->second;
+
 	const auto& cc = channels_[channel].controllers;
 	const float cents = region.filter_cutoff_cents + (static_cast<int>(cc[74]) - 64) * 75.0f;
 	const float frequency = 8.176f * std::exp2(cents / 1200.0f);
@@ -358,8 +383,11 @@ detail::FilterCoefficients SynthEngine::filter_coefficients(const SampleRegion& 
 	const float alpha = std::sin(angle) / (2.0f * q);
 	const float divisor = 1.0f + alpha;
 	const float b0 = gain * (1.0f - cosine) * 0.5f / divisor;
-	return {b0, 2.0f * b0, -2.0f * cosine / divisor,
+	detail::FilterCoefficients result{b0, 2.0f * b0, -2.0f * cosine / divisor,
 		(1.0f - alpha) / divisor, true};
+	try { channel_cache.emplace(key, result); }
+	catch (...) {}
+	return result;
 }
 
 void SynthEngine::update_channel_filters(uint8_t channel) noexcept
@@ -697,6 +725,7 @@ void SynthEngine::control_change(uint8_t channel, uint8_t controller, uint8_t va
 		const int pan14 = (state.controllers[10] << 7) | state.controllers[42];
 		state.pan = pan14 < 8192 ? (pan14 - 8192) / 8192.0f :
 			(pan14 - 8192) / 8191.0f;
+		gain_cache_[channel].clear();
 		break;
 	}
 	case 11:
@@ -713,6 +742,7 @@ void SynthEngine::control_change(uint8_t channel, uint8_t controller, uint8_t va
 		const int pan14 = (state.controllers[10] << 7) | state.controllers[42];
 		state.pan = pan14 < 8192 ? (pan14 - 8192) / 8192.0f :
 			(pan14 - 8192) / 8191.0f;
+		gain_cache_[channel].clear();
 		break;
 	}
 	case 43:
@@ -739,6 +769,7 @@ void SynthEngine::control_change(uint8_t channel, uint8_t controller, uint8_t va
 	case 71:
 	case 74:
 		update_channel_filters(channel);
+		filter_cache_[channel].clear();
 		break;
 	case 72:
 		update_channel_releases(channel);
@@ -887,6 +918,34 @@ void SynthEngine::consume_short_message(uint32_t message) noexcept
 	}
 }
 
+void SynthEngine::flush_pending_note_ons(uint8_t channel, uint8_t note) noexcept
+{
+	auto& buffer = pending_note_ons_[channel];
+	if (buffer.empty())
+		return;
+	if (note == 0xff)
+	{
+		for (auto& [key, count] : buffer)
+			note_on_batch(channel, static_cast<uint8_t>(key >> 8),
+				static_cast<uint8_t>(key & 0xff), count);
+		buffer.clear();
+	}
+	else
+	{
+		for (auto it = buffer.begin(); it != buffer.end(); )
+		{
+			if (static_cast<uint8_t>(it->first >> 8) == note)
+			{
+				note_on_batch(channel, static_cast<uint8_t>(it->first >> 8),
+					static_cast<uint8_t>(it->first & 0xff), it->second);
+				it = buffer.erase(it);
+			}
+			else
+				++it;
+		}
+	}
+}
+
 void SynthEngine::consume_short_messages(
 	const uint32_t* messages,
 	size_t count,
@@ -906,12 +965,43 @@ void SynthEngine::consume_short_messages(
 		const uint8_t channel = status & 0x0f;
 		const bool note_on_message = command == 0x90 && data2 != 0;
 		const bool note_off_message = command == 0x80 || (command == 0x90 && data2 == 0);
+
+		if (note_on_message)
+		{
+			// Buffer for batch merging. Flushed on note-off for the same note,
+			// channel-state-changing control changes, or at the end of the block.
+			const uint16_t key = (static_cast<uint16_t>(data1) << 8) | data2;
+			pending_note_ons_[channel][key] += 1;
+			++index;
+			continue;
+		}
+
 		if (!note_on_message && !note_off_message)
 		{
+			// Flush buffered note-ons before channel-state-changing controls so
+			// they render with the previous channel state.
+			if (command == 0xb0) // control change
+			{
+				switch (data1)
+				{
+				case 7: case 10: case 11: case 39: case 42: case 43:
+				case 71: case 74:
+					flush_pending_note_ons(channel);
+					break;
+				}
+			}
+			else if (command == 0xc0 || command == 0xe0) // program change, pitch bend
+				flush_pending_note_ons(channel);
+
 			consume_short_message(message);
 			++index;
 			continue;
 		}
+
+		// Note-off: flush any buffered note-ons for this note first, so they
+		// are allocated before being released.
+		if (note_off_message)
+			flush_pending_note_ons(channel, data1);
 
 		size_t end = index + 1;
 		while (end < count)
@@ -931,12 +1021,14 @@ void SynthEngine::consume_short_messages(
 			++end;
 		}
 		const uint64_t run = end - index;
-		if (note_on_message)
-			note_on_batch(channel, data1, data2, run);
-		else
-			note_off_batch(channel, data1, run);
+		note_off_batch(channel, data1, run);
 		index = end;
 	}
+
+	// Flush any remaining buffered note-ons before returning.
+	for (uint8_t channel = 0; channel < 16; ++channel)
+		flush_pending_note_ons(channel);
+
 	midi_tick_.reset();
 }
 

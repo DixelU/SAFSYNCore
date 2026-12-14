@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace safsyn
@@ -308,6 +309,23 @@ private:
 	size_t maximum_cohorts_ = 0;
 	PhaseProcessor phase_processor_;
 	RenderStats stats_;
+
+	// Per-channel caches for compute_gains / filter_coefficients. Both depend only
+	// on an immutable region plus channel state, so they are recomputed on every
+	// note-on even when nothing changed. Keyed by region address (stable for the
+	// lifetime of a loaded soundfont) plus channel, and velocity for gains.
+	mutable std::array<std::unordered_map<uint64_t, std::array<float, 2>>, 16> gain_cache_;
+	mutable std::array<std::unordered_map<uint64_t, detail::FilterCoefficients>, 16>
+		filter_cache_;
+
+	// Note-ons buffered within a single consume_short_messages() call so that
+	// repeated note-ons for the same (channel, note, velocity) can be merged
+	// into one batch, avoiding per-note region/phase/gain/filter/allocation
+	// overhead. Keyed per channel by (note << 8) | velocity, value is the count.
+	std::array<std::unordered_map<uint16_t, uint64_t>, 16> pending_note_ons_;
+
+	// Flush buffered note-ons for a channel (0xff note = flush all).
+	void flush_pending_note_ons(uint8_t channel, uint8_t note = 0xff) noexcept;
 };
 
 } // namespace safsyn
