@@ -165,20 +165,23 @@ struct CohortSlot
 	uint32_t note_previous = invalid_index;
 	uint32_t note_next = invalid_index;
 	bool occupied = false;
+	// A coherent attack can be stolen before any sample is needed. Until then
+	// only the onset fields, stage and phase multiplicity are live.
+	bool deferred = false;
 };
 
 // A steal probes up to 32 voices. Keep its linked list and comparison fields
 // together instead of walking full sample/filter/phase states for every probe.
 struct StealInfo
 {
-	uint64_t multiplicity = 0;
 	uint64_t oldest_serial = 0;
-	uint64_t envelope_frame = 0;
-	double gain = 0.0;
-	float env = 0.0f;
+	uint64_t level_frame = 0;
+	double level = 0.0;
 	uint32_t next = invalid_index;
 	CohortStage stage = CohortStage::Off;
-	uint8_t channel = 0, note = 0;
+	uint8_t note = 0;
+
+	void invalidate() noexcept { level_frame = (std::numeric_limits<uint64_t>::max)(); }
 };
 
 struct LogicalRegionLink
@@ -202,6 +205,7 @@ struct LogicalBatch
 	bool one_shot_blocking = false;
 	bool one_shot_release_applied = false;
 	bool one_shot_release_pending = false;
+	bool bounded_run = false;
 	std::vector<LogicalRegionLink> links;
 };
 
@@ -363,6 +367,7 @@ struct CohortEngineState
 	uint64_t active_logical = 0;
 	size_t active_cohort_count = 0;
 	std::array<size_t, 16> active_cohorts_by_channel{};
+	std::array<size_t, 16> deferred_by_channel{};
 	std::array<uint32_t, 16> channel_heads{};
 	std::array<uint32_t, 16> steal_cursors{};
 	std::array<uint32_t, 16 * 128> note_heads{};
@@ -504,7 +509,13 @@ struct CohortEngineState
 		unlink_cohort(index);
 		--active_cohort_count;
 		slot.occupied = false;
-		slot.cohort = {};
+		if (slot.deferred)
+		{
+			--deferred_by_channel[slot.cohort.channel];
+			slot.deferred = false;
+		}
+		else
+			slot.cohort = {};
 		free_cohorts.push_back(index);
 		(void)owner;
 	}
@@ -622,26 +633,6 @@ struct CohortEngineState
 	StealCandidate steal_candidate(SynthEngine& owner, uint8_t request_channel,
 		uint8_t request_note) noexcept
 	{
-		auto estimated_level = [&](const StealInfo& cohort) {
-			const auto& channel = owner.channels_[cohort.channel];
-			return static_cast<double>(cohort.env) * channel.volume * channel.expression *
-				owner.master_volume_ * cohort.gain * cohort.multiplicity;
-		};
-		// Prefer releases, then quieter cohorts, then newer notes when levels tie.
-		auto prefer = [&](uint32_t selected, double candidate_level, uint32_t challenger,
-			double current_level) {
-			if (selected == invalid_index)
-				return true;
-			const auto& current = steal_info[challenger];
-			const auto& candidate = steal_info[selected];
-			const bool current_releasing = current.stage == CohortStage::Release;
-			const bool candidate_releasing = candidate.stage == CohortStage::Release;
-			return (current_releasing && !candidate_releasing) ||
-				(current_releasing == candidate_releasing &&
-					(current_level < candidate_level ||
-						(current_level == candidate_level &&
-							current.oldest_serial > candidate.oldest_serial)));
-		};
 		const size_t channel_reserve = maximum_cohorts / active_cohorts_by_channel.size();
 		uint8_t victim_channel = request_channel;
 		auto scope = StealCandidate::Scope::Global;
@@ -687,40 +678,49 @@ struct CohortEngineState
 			cohorts[index].cohort.channel != victim_channel)
 			index = head;
 		uint32_t best = invalid_index;
-		bool best_same_key = true;
+		const uint8_t protected_note = victim_channel == request_channel ? request_note : 0xff;
+		int best_priority = -1;
 		double best_level = 0.0;
+		uint64_t best_serial = 0;
 		for (size_t offset = 0; offset < probe_count; ++offset)
 		{
 			auto& cohort = steal_info[index];
-			// Refresh once after mixing, on the first probe of this voice. This
-			// keeps ordinary renders free of maintenance when no stealing occurs.
-			if (cohort.envelope_frame != owner.stats_.rendered_frames)
-			{
-				cohort.env = cohorts[index].cohort.env;
-				cohort.stage = cohorts[index].cohort.stage;
-				cohort.envelope_frame = owner.stats_.rendered_frames;
-			}
-			const bool same_key = cohort.channel == request_channel && cohort.note == request_note;
-			// A different key always wins over the incoming key. Once found,
-			// only other different-key candidates can replace it.
-			if (best_same_key || !same_key)
-			{
-				const double level = estimated_level(cohort);
-				if (same_key != best_same_key || prefer(best, best_level, index, level))
-				{
-					best = index;
-					best_level = level;
-					best_same_key = same_key;
-				}
-			}
+			const uint32_t current = index;
 			index = cohort.next != invalid_index ? cohort.next : head;
+			// A new attack is silent. Recompute its level only after rendering,
+			// or after a gain, multiplicity or stage change affects the ranking.
+			if (cohort.level_frame != owner.stats_.rendered_frames)
+			{
+				const auto& voice = cohorts[current].cohort;
+				const auto& channel = owner.channels_[victim_channel];
+				const double gain = (std::max)(std::abs(voice.gain_l), std::abs(voice.gain_r));
+				cohort.level = static_cast<double>(voice.env) * channel.volume * channel.expression *
+					owner.master_volume_ * gain * voice.phase.multiplicity;
+				cohort.stage = voice.stage;
+				cohort.level_frame = owner.stats_.rendered_frames;
+			}
+			// Other keys outrank the incoming key, then prefer releases, lower
+			// levels and finally the newest serial. Keep the original tie order.
+			const int priority = 2 * (cohort.note != protected_note) +
+				(cohort.stage == CohortStage::Release);
+			if (priority < best_priority)
+				continue;
+			const double level = cohort.level;
+			if (priority > best_priority || level < best_level ||
+				(level == best_level && cohort.oldest_serial > best_serial))
+			{
+				best = current;
+				best_priority = priority;
+				best_level = level;
+				best_serial = cohort.oldest_serial;
+			}
 		}
 		steal_cursors[victim_channel] = index;
 		owner.stats_.steal_candidate_visits += probe_count;
 		owner.stats_.maximum_steal_probe = (std::max)(owner.stats_.maximum_steal_probe,
 			static_cast<uint32_t>(probe_count));
 
-		if (best_same_key && victim_channel == request_channel)
+		if (best_priority < 2 && victim_channel == request_channel)
 		{
 			for (uint16_t distance = 1; distance < 128; ++distance)
 			{
@@ -741,12 +741,11 @@ struct CohortEngineState
 		return {best, scope};
 	}
 
-	StableHandle allocate_cohort(SynthEngine& owner, RenderCohort cohort,
-		bool starts_logical_voices)
+	uint32_t acquire_slot(SynthEngine& owner, uint8_t channel, uint8_t note)
 	{
 		if (maximum_cohorts != 0 && active_cohort_count >= maximum_cohorts)
 		{
-			const StealCandidate victim = steal_candidate(owner, cohort.channel, cohort.note);
+			const StealCandidate victim = steal_candidate(owner, channel, note);
 			if (victim.index != invalid_index)
 			{
 				owner.stats_.stolen_voices += cohorts[victim.index].cohort.phase.multiplicity;
@@ -766,19 +765,10 @@ struct CohortEngineState
 				fade_out_stolen(owner, victim.index);
 			}
 		}
-		uint32_t index = invalid_index;
-		if (!free_cohorts.empty())
-		{
-			index = free_cohorts.back();
-			free_cohorts.pop_back();
-			auto& slot = cohorts[index];
-			if (++slot.generation == 0)
-				++slot.generation;
-		}
-		else
+		if (free_cohorts.empty())
 		{
 			if (cohorts.size() >= invalid_index)
-				return {};
+				return invalid_index;
 			// Grow by slab to amortize vector reallocation. New slots are pushed
 			// onto the free list in reverse order so popping from the back yields
 			// ascending indices, preserving the same slot ordering as push_back.
@@ -789,26 +779,33 @@ struct CohortEngineState
 			steal_info.resize(new_size);
 			for (size_t i = new_size; i-- > base; )
 				free_cohorts.push_back(static_cast<uint32_t>(i));
-			index = free_cohorts.back();
-			free_cohorts.pop_back();
-			auto& slot = cohorts[index];
-			if (++slot.generation == 0)
-				++slot.generation;
 		}
-			auto& slot = cohorts[index];
-		slot.cohort = std::move(cohort);
+		const uint32_t index = free_cohorts.back();
+		free_cohorts.pop_back();
+		auto& slot = cohorts[index];
+		if (++slot.generation == 0)
+			++slot.generation;
+		return index;
+	}
+
+	StableHandle activate_slot(SynthEngine& owner, uint32_t index, uint64_t count,
+		bool starts_logical_voices) noexcept
+	{
+		auto& slot = cohorts[index];
 		const auto& voice = slot.cohort;
-		steal_info[index] = {voice.phase.multiplicity, voice.oldest_serial, owner.stats_.rendered_frames,
-			(std::max)(std::abs(voice.gain_l), std::abs(voice.gain_r)), voice.env,
-			invalid_index, voice.stage, voice.channel, voice.note};
+		auto& info = steal_info[index];
+		info = {voice.oldest_serial, owner.stats_.rendered_frames, 0.0,
+			invalid_index, voice.stage, voice.note};
+		if (voice.env != 0.0f)
+			info.invalidate();
 		slot.occupied = true;
 		link_cohort(index);
 		++active_cohort_count;
 		++owner.stats_.cohorts_created;
 		if (starts_logical_voices)
-			active_logical += slot.cohort.phase.multiplicity;
+			active_logical += count;
 		owner.stats_.maximum_cohort_multiplicity = (std::max)(
-			owner.stats_.maximum_cohort_multiplicity, slot.cohort.phase.multiplicity);
+			owner.stats_.maximum_cohort_multiplicity, count);
 		update_peaks(owner);
 		return {index, slot.generation};
 	}
@@ -915,6 +912,11 @@ struct CohortEngineState
 		uint8_t note, uint64_t onset_identity, bool assignment)
 	{
 		PhaseAggregate aggregate;
+		if (owner.phase_settings().mode == PhaseMode::Coherent)
+		{
+			aggregate.add(PhaseVoiceState{}, count);
+			return aggregate;
+		}
 		for (uint64_t offset = 0; offset < count; ++offset)
 		{
 			const uint64_t phase_identity = owner.phase_settings().mode == PhaseMode::Analytic
@@ -928,7 +930,50 @@ struct CohortEngineState
 		return aggregate;
 	}
 
+	void initialize_voice(SynthEngine& owner, RenderCohort& cohort) noexcept
+	{
+		owner.compute_gains(*cohort.region, cohort.channel, cohort.velocity, cohort.gain_l, cohort.gain_r);
+		cohort.filter.set(owner.filter_coefficients(*cohort.region, cohort.channel), true);
+		begin_envelope(owner, cohort);
+	}
+
+	void materialize(SynthEngine& owner, uint32_t index) noexcept
+	{
+		auto& slot = cohorts[index];
+		auto& cohort = slot.cohort;
+		auto& info = steal_info[index];
+		initialize_voice(owner, cohort);
+		cohort.phase.coherent_count = cohort.phase.multiplicity;
+		cohort.phase.singleton_valid = cohort.phase.multiplicity == 1;
+		if (info.stage == CohortStage::Release)
+			begin_release(owner, cohort, -1.0f, true);
+		slot.deferred = false;
+		--deferred_by_channel[cohort.channel];
+	}
+
+	void materialize_channel(SynthEngine& owner, uint8_t channel) noexcept
+	{
+		for (uint32_t index = channel_heads[channel]; index != invalid_index &&
+			deferred_by_channel[channel] != 0; index = steal_info[index].next)
+			if (cohorts[index].deferred)
+				materialize(owner, index);
+	}
+
 	void release_range(SynthEngine& owner, LogicalBatch& batch, uint64_t first_serial,
+		uint64_t count)
+	{
+		// Releasing the first of several copies may need a new slot and steal
+		// another voice. Only subsequent copies can join that release directly.
+		if (batch.bounded_run && count > 1)
+		{
+			release_layers(owner, batch, first_serial, 1);
+			++first_serial;
+			--count;
+		}
+		release_layers(owner, batch, first_serial, count);
+	}
+
+	void release_layers(SynthEngine& owner, LogicalBatch& batch, uint64_t first_serial,
 		uint64_t count)
 	{
 		for (const auto& link : batch.links)
@@ -940,6 +985,28 @@ struct CohortEngineState
 			if (!source.region || source.region->loop_mode == LoopMode::OneShot ||
 				source.stage == CohortStage::Release)
 				continue;
+			if (source_slot->deferred)
+			{
+				const uint32_t index = link.cohort.index;
+				if (count == source.phase.multiplicity)
+				{
+					// A whole release would retire this slot and immediately pop it
+					// back. Preserve the new handle and list order without building DSP.
+					if (owner.release_seconds(*source.region, source.channel) <= 0.0f)
+					{
+						retire_cohort(owner, index, true);
+						continue;
+					}
+					unlink_cohort(index);
+					if (++source_slot->generation == 0)
+						++source_slot->generation;
+					source.stage = steal_info[index].stage = CohortStage::Release;
+					link_cohort(index);
+					++owner.stats_.cohorts_created;
+					continue;
+				}
+				materialize(owner, index);
+			}
 			PhaseAggregate contribution = make_phase_aggregate(owner, *source.region,
 				link.region_id, first_serial, count, batch.channel, batch.note, batch.onset_identity, false);
 			contribution.inherit_filter_history(source.phase);
@@ -948,7 +1015,7 @@ struct CohortEngineState
 			released.release_target = {};
 			released.release_target_frame = 0;
 			source.phase.subtract(contribution);
-			steal_info[link.cohort.index].multiplicity = source.phase.multiplicity;
+			steal_info[link.cohort.index].invalidate();
 			const bool source_remains = source.phase.multiplicity != 0;
 			const StableHandle cached_release_target = source.release_target;
 			const bool cached_release_same_frame =
@@ -969,15 +1036,21 @@ struct CohortEngineState
 			if (target_slot && target_slot->cohort.stage == CohortStage::Release)
 			{
 				target_slot->cohort.phase.add(contribution);
-				steal_info[cached_release_target.index].multiplicity = target_slot->cohort.phase.multiplicity;
+				steal_info[cached_release_target.index].invalidate();
 				owner.stats_.maximum_cohort_multiplicity = (std::max)(
 					owner.stats_.maximum_cohort_multiplicity,
 					target_slot->cohort.phase.multiplicity);
-				++owner.stats_.cohort_merges;
+				owner.stats_.cohort_merges += batch.bounded_run ? count : 1;
+				if (batch.bounded_run)
+					owner.stats_.cohort_splits += count - 1;
 			}
 			else
 			{
-				const StableHandle target = allocate_cohort(owner, std::move(released), false);
+				const uint32_t index = acquire_slot(owner, released.channel, released.note);
+				if (index == invalid_index)
+					continue;
+				cohorts[index].cohort = std::move(released);
+				const StableHandle target = activate_slot(owner, index, count, false);
 				if (target.valid() && source_remains)
 				{
 					if (auto* fresh_source = resolve(link.cohort))
@@ -1024,7 +1097,7 @@ struct CohortEngineState
 
 	void start_batch(SynthEngine& owner, uint8_t channel, uint8_t note,
 		uint8_t velocity, uint64_t count, std::span<const RegionMatch> regions,
-		bool has_one_shot)
+		bool has_one_shot, bool midi_run)
 	{
 		const uint64_t first_serial = owner.next_serial_;
 		owner.next_serial_ += count;
@@ -1036,7 +1109,10 @@ struct CohortEngineState
 		batch.held = count;
 		batch.onset_identity = owner.midi_tick_.value_or(owner.stats_.rendered_frames);
 		batch.one_shot_blocking = has_one_shot;
+		batch.bounded_run = midi_run && maximum_cohorts != 0;
 		const bool allow_onset_merge = !batch.one_shot_blocking;
+		const bool defer_attacks = maximum_cohorts != 0 && !has_one_shot &&
+			owner.phase_settings().mode == PhaseMode::Coherent;
 		auto& candidates = onset_candidates[channel];
 		// The slot that receives the batch keeps its own link storage.
 		auto& links = links_scratch;
@@ -1046,8 +1122,6 @@ struct CohortEngineState
 		{
 			const size_t region_id = match.region_id;
 			const SampleRegion* region = match.region;
-			PhaseAggregate aggregate = make_phase_aggregate(owner, *region, region_id,
-				first_serial, count, channel, note, batch.onset_identity, true);
 			const OnsetKey key{region, note, velocity};
 			StableHandle handle;
 			auto candidate = allow_onset_merge ? candidates.try_emplace(key).first : candidates.end();
@@ -1057,15 +1131,22 @@ struct CohortEngineState
 					candidate_slot && candidate_slot->cohort.stage != CohortStage::Release &&
 					candidate_slot->cohort.birth_frame == owner.stats_.rendered_frames)
 				{
-					candidate_slot->cohort.phase.add(aggregate);
-					steal_info[candidate->second.index].multiplicity = candidate_slot->cohort.phase.multiplicity;
+					auto& phase = candidate_slot->cohort.phase;
+					if (candidate_slot->deferred)
+						phase.multiplicity += count;
+					else
+					{
+						phase.add(make_phase_aggregate(owner, *region, region_id,
+							first_serial, count, channel, note, batch.onset_identity, true));
+						steal_info[candidate->second.index].invalidate();
+					}
+					const auto multiplicity = phase.multiplicity;
 					active_logical += count;
 					handle = candidate->second;
 					owner.stats_.logical_voices_merged += count;
 					owner.stats_.cohort_merges += count;
 					owner.stats_.maximum_cohort_multiplicity = (std::max)(
-						owner.stats_.maximum_cohort_multiplicity,
-						candidate_slot->cohort.phase.multiplicity);
+						owner.stats_.maximum_cohort_multiplicity, multiplicity);
 					update_peaks(owner);
 				}
 			}
@@ -1077,7 +1158,11 @@ struct CohortEngineState
 				update_average_multiplicity(owner);
 				continue;
 			}
-			RenderCohort cohort;
+			const uint32_t index = acquire_slot(owner, channel, note);
+			if (index == invalid_index)
+				continue;
+			auto& slot = cohorts[index];
+			auto& cohort = slot.cohort;
 			cohort.region = region;
 			cohort.region_id = region_id;
 			cohort.note = note;
@@ -1086,11 +1171,22 @@ struct CohortEngineState
 			cohort.base_inc = match.base_increment;
 			cohort.birth_frame = owner.stats_.rendered_frames;
 			cohort.oldest_serial = first_serial;
-			owner.compute_gains(*region, channel, velocity, cohort.gain_l, cohort.gain_r);
-			cohort.filter.set(owner.filter_coefficients(*region, channel), true);
-			begin_envelope(owner, cohort);
-			cohort.phase = std::move(aggregate);
-			handle = allocate_cohort(owner, std::move(cohort), true);
+			// Attack starts at zero, so neither gain nor phase can affect the
+			// steal ranking until a render or a control change needs the voice.
+			if (defer_attacks && region->attack > 0.0f && region->exclusive_class == 0)
+			{
+				cohort.stage = CohortStage::Attack;
+				cohort.phase.multiplicity = count;
+				slot.deferred = true;
+				++deferred_by_channel[channel];
+			}
+			else
+			{
+				initialize_voice(owner, cohort);
+				cohort.phase = make_phase_aggregate(owner, *region, region_id,
+					first_serial, count, channel, note, batch.onset_identity, true);
+			}
+			handle = activate_slot(owner, index, count, true);
 			if (handle.valid())
 			{
 				links.push_back({handle, region_id});
@@ -1197,7 +1293,7 @@ struct CohortEngineState
 	}
 
 	void note_on_batch(SynthEngine& owner, uint8_t channel, uint8_t note,
-		uint8_t velocity, uint64_t count)
+		uint8_t velocity, uint64_t count, bool midi_run = false)
 	{
 		if (count == 0 || velocity == 0 || !owner.soundfont_ || channel >= 16 || note >= 128)
 			return;
@@ -1210,7 +1306,10 @@ struct CohortEngineState
 			owner.next_serial_ += count;
 			return;
 		}
-		if ((has_exclusive || has_one_shot) && count > 1)
+		// Layered onsets can steal each other, and analytic phase accumulation
+		// depends on addition order. Keep these MIDI messages individual.
+		if (count > 1 && (has_exclusive || has_one_shot || (midi_run &&
+			(matches.size() != 1 || owner.phase_settings().mode != PhaseMode::Coherent))))
 		{
 			for (uint64_t index = 0; index < count; ++index)
 				note_on_batch(owner, channel, note, velocity, 1);
@@ -1234,7 +1333,7 @@ struct CohortEngineState
 					steal_info[index].stage = slot.cohort.stage;
 			}
 		}
-		start_batch(owner, channel, note, velocity, count, matches, has_one_shot);
+		start_batch(owner, channel, note, velocity, count, matches, has_one_shot, midi_run);
 	}
 
 	void note_off_batch(SynthEngine& owner, uint8_t channel, uint8_t note, uint64_t count)
@@ -1396,6 +1495,7 @@ struct CohortEngineState
 	void update_channel_gains(SynthEngine& owner, uint8_t channel, float previous_amplitude,
 		bool pan_changed) noexcept
 	{
+		materialize_channel(owner, channel);
 		const float amplitude = owner.channel_amplitude(channel);
 		const uint32_t frames = owner.gain_ramp_frames();
 		for (uint32_t index = channel_heads[channel]; index != invalid_index;
@@ -1408,8 +1508,8 @@ struct CohortEngineState
 			{
 				owner.compute_gains(*cohort.region, channel, cohort.velocity,
 					cohort.gain_l, cohort.gain_r);
-				steal_info[index].gain = (std::max)(std::abs(cohort.gain_l), std::abs(cohort.gain_r));
 			}
+			steal_info[index].invalidate();
 			cohort.gain_ramp.set(from, {cohort.gain_l * amplitude, cohort.gain_r * amplitude}, frames);
 		}
 	}
@@ -2265,6 +2365,10 @@ struct CohortEngineState
 
 	void render_audio(SynthEngine& owner, float* out, uint32_t frames) noexcept
 	{
+		// Gain and filter caches belong to the producer. Finish setup before
+		// publishing slot ranges to render workers.
+		for (uint8_t channel = 0; channel < 16; ++channel)
+			materialize_channel(owner, channel);
 		for (auto& candidates : onset_candidates) candidates.clear();
 		flush_stolen_voices(owner);
 		if (!render_parallel(owner, out, frames))
@@ -2301,6 +2405,7 @@ struct CohortEngineState
 		active_logical = 0;
 		active_cohort_count = 0;
 		active_cohorts_by_channel.fill(0);
+		deferred_by_channel.fill(0);
 	}
 };
 
@@ -2365,11 +2470,11 @@ void CohortEngine::clear(SynthEngine& owner) noexcept
 }
 
 void CohortEngine::note_on_batch(SynthEngine& owner, uint8_t channel, uint8_t note,
-	uint8_t velocity, uint64_t count) noexcept
+	uint8_t velocity, uint64_t count, bool midi_run) noexcept
 {
 	if (!state_)
 		return;
-	try { state_->note_on_batch(owner, channel, note, velocity, count); }
+	try { state_->note_on_batch(owner, channel, note, velocity, count, midi_run); }
 	catch (...) {}
 }
 
@@ -2429,6 +2534,24 @@ void CohortEngine::invalidate_onset_merges(uint8_t channel) noexcept
 {
 	if (state_ && channel < state_->onset_candidates.size())
 		state_->onset_candidates[channel].clear();
+}
+
+void CohortEngine::prepare_control_change(SynthEngine& owner, uint8_t channel,
+	uint8_t controller) noexcept
+{
+	if (!state_ || channel >= state_->channel_heads.size())
+		return;
+	invalidate_onset_merges(channel);
+	// Capture the old pan, filter and release before changing their controls.
+	if (controller == 10 || controller == 42 || controller == 71 ||
+		controller == 72 || controller == 74 || controller == 121)
+		state_->materialize_channel(owner, channel);
+	// CC121 resets the amplitude and releases sustained notes before the gain
+	// ramps are updated. A split during that release can already need a victim.
+	if (controller == 121 && owner.channels_[channel].sustain_pedal)
+		for (uint32_t index = state_->channel_heads[channel]; index != invalid_index;
+			index = state_->steal_info[index].next)
+			state_->steal_info[index].invalidate();
 }
 
 void CohortEngine::invalidate_all_onset_merges() noexcept

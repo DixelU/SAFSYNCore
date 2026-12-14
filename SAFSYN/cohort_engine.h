@@ -26,7 +26,7 @@ public:
 	size_t render_threads() const noexcept;
 	void clear(SynthEngine& owner) noexcept;
 	void note_on_batch(SynthEngine& owner, uint8_t channel, uint8_t note,
-		uint8_t velocity, uint64_t count) noexcept;
+		uint8_t velocity, uint64_t count, bool midi_run = false) noexcept;
 	void note_off_batch(SynthEngine& owner, uint8_t channel, uint8_t note,
 		uint64_t count) noexcept;
 	void release_sustained(SynthEngine& owner, uint8_t channel) noexcept;
@@ -37,6 +37,7 @@ public:
 	void update_channel_filters(SynthEngine& owner, uint8_t channel) noexcept;
 	void update_channel_releases(SynthEngine& owner, uint8_t channel) noexcept;
 	void invalidate_onset_merges(uint8_t channel) noexcept;
+	void prepare_control_change(SynthEngine& owner, uint8_t channel, uint8_t controller) noexcept;
 	void invalidate_all_onset_merges() noexcept;
 	void render_audio(SynthEngine& owner, float* interleaved_stereo,
 		uint32_t frames) noexcept;

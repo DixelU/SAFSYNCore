@@ -4,6 +4,8 @@
 // (block-quantized dispatch, then one render call per block) and reports where
 // each block's time goes. Its numbers are throughput: a realtime factor below
 // one means the live producer cannot keep up.
+// --all-events profiles the entire selected window without the live dispatch
+// ceiling. --single-event keeps each event's tick but disables MIDI batching.
 //
 // --live runs the real BufferedSynth instead: a sender submits the events at
 // their wall-clock times, as a file player does, and a consumer reads audio at
@@ -74,6 +76,8 @@ struct Options
 	double duration_seconds = 30.0;
 	bool timeline = false;
 	bool checksum = false;
+	bool all_events = false;
+	bool single_event = false;
 	bool live = false;
 	bool shed = false;
 	uint32_t grid = safsyn::PlaybackOptions{}.live_event_grid_frames;
@@ -94,6 +98,7 @@ int usage()
 	std::cerr << "usage: safsyn-live-profile <bank.sf2|.sfz> <file.mid> [--threads 1,4,16]\n"
 		"       [--cohorts 4096] [--analytic] [--rate 48000] [--block 256]\n"
 		"       [--start seconds] [--duration seconds] [--timeline] [--checksum]\n"
+		"       [--all-events] [--single-event]   (offline profiling only)\n"
 		"       [--live [--buffer 4096] [--shed] [--grid 1]]   (--threads 0 selects the automatic count)\n";
 	return 2;
 }
@@ -105,6 +110,7 @@ int profile_blocks(const Options& options, const safsyn::Soundfont& bank,
 	{
 		double dispatch = 0.0, render = 0.0, cpu = 0.0, worst_block = 0.0;
 		uint64_t blocks = 0, late_blocks = 0, events = 0, parallel_calls = 0;
+		uint64_t note_ons = 0;
 		size_t peak_cohorts = 0, peak_events = 0;
 	};
 
@@ -134,6 +140,7 @@ int profile_blocks(const Options& options, const safsyn::Soundfont& bank,
 	std::cout << "threads,audio_s,dispatch_s,render_s,realtime_factor,dispatch_share,"
 		"busy_cores,late_blocks,blocks,worst_block_ms,events,peak_block_events,"
 		"peak_cohorts,parallel_calls";
+	if (options.all_events) std::cout << ",note_ons,note_ons_per_s";
 	if (options.checksum) std::cout << ",audio_checksum";
 	std::cout << '\n';
 	for (const size_t threads : options.threads)
@@ -161,16 +168,23 @@ int profile_blocks(const Options& options, const safsyn::Soundfont& bank,
 		uint64_t second_events = 0, second_mark = first_frame;
 		const uint64_t parallel_before = engine.stats().parallel_render_calls;
 		const double cpu_before = process_cpu_seconds();
-		for (uint64_t cursor = first_frame; cursor < last_frame && has_event;
+		// A partial last block may leave events after its start. In full-window
+		// mode dispatch those at the next block boundary, excluding the endpoint.
+		for (uint64_t cursor = first_frame; has_event &&
+			(cursor < last_frame || (options.all_events && next.sample < last_frame));
 			cursor += options.block_frames)
 		{
-			// Parsing stands in for the sender thread and its queue, so it is not
-			// timed. The live producer drains at most this many events per block.
+			// Keep parsing and event counting outside the measured interval.
 			queued.clear();
-			while (has_event && next.sample <= cursor && queued.size() < 65536)
+			while (has_event && next.sample <= cursor && next.sample < last_frame &&
+				(options.all_events || queued.size() < 65536))
 			{
 				if (next.event.kind == safsyn::SmfEventKind::Channel)
+				{
 					queued.push_back({short_message(next.event), next.event.tick});
+					if ((next.event.status & 0xf0) == 0x90 && next.event.data2 != 0)
+						++totals.note_ons;
+				}
 				has_event = stream.next(next);
 			}
 			const size_t block_events = queued.size();
@@ -190,7 +204,7 @@ int profile_blocks(const Options& options, const safsyn::Soundfont& bank,
 					batch_tick = event.tick;
 				}
 				batch[count++] = event.message;
-				if (count == batch.size()) dispatch();
+				if (count == batch.size() || options.single_event) dispatch();
 			}
 			dispatch();
 			const double dispatch_time = seconds_since(dispatch_started);
@@ -240,6 +254,8 @@ int profile_blocks(const Options& options, const safsyn::Soundfont& bank,
 			<< ',' << totals.worst_block * 1000.0 << ',' << totals.events
 			<< ',' << totals.peak_events << ',' << totals.peak_cohorts
 			<< ',' << totals.parallel_calls;
+		if (options.all_events)
+			std::cout << ',' << totals.note_ons << ',' << (work > 0.0 ? totals.note_ons / work : 0.0);
 		if (options.checksum) std::cout << ',' << checksum;
 		std::cout << std::endl;
 	}
@@ -400,12 +416,15 @@ int main(int argc, char** argv)
 		else if (name == "--duration") options.duration_seconds = std::stod(value());
 		else if (name == "--timeline") options.timeline = true;
 		else if (name == "--checksum") options.checksum = true;
+		else if (name == "--all-events") options.all_events = true;
+		else if (name == "--single-event") options.single_event = true;
 		else if (name == "--live") options.live = true;
 		else if (name == "--shed") options.shed = true;
 		else if (name == "--grid") options.grid = static_cast<uint32_t>(std::stoul(value()));
 		else return usage();
 	}
 	if (options.threads.empty() || !options.block_frames) return usage();
+	if (options.live && (options.all_events || options.single_event)) return usage();
 
 	auto bank = std::make_shared<safsyn::Soundfont>();
 	const bool sfz = options.bank.size() > 4 &&

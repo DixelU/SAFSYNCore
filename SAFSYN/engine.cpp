@@ -64,21 +64,10 @@ float controller_amplitude(uint8_t msb, uint8_t lsb) noexcept
 }
 }
 
-// Both MIDI data bytes are seven bits. A key enters touched only when its
-// count goes from zero to one, so even a full batch needs no allocation.
-struct SynthEngine::PendingNoteOns
-{
-	static constexpr size_t key_count = 128 * 128;
-	std::array<uint64_t, key_count> counts{};
-	std::array<uint16_t, key_count> touched;
-	size_t size = 0;
-};
-
 SynthEngine::SynthEngine(uint32_t sample_rate, size_t voice_capacity)
 	: voices_((std::max)(voice_capacity, size_t{1})),
 	  cohort_engine_(std::make_unique<CohortEngine>()),
-	  sample_rate_((std::max)(sample_rate, uint32_t{1})),
-	  pending_note_ons_(std::make_unique<PendingNoteOns[]>(16))
+	  sample_rate_((std::max)(sample_rate, uint32_t{1}))
 {
 	reset();
 }
@@ -719,7 +708,7 @@ void SynthEngine::control_change(uint8_t channel, uint8_t controller, uint8_t va
 		return;
 	value = (std::min)(value, uint8_t{127});
 	if (voice_model_ == VoiceModel::Cohorts && cohort_engine_)
-		cohort_engine_->invalidate_onset_merges(channel);
+		cohort_engine_->prepare_control_change(*this, channel, controller);
 	auto& state = channels_[channel];
 	const float previous_amplitude = channel_amplitude(channel);
 	const float previous_pan = state.pan;
@@ -927,27 +916,6 @@ void SynthEngine::consume_short_message(uint32_t message) noexcept
 	}
 }
 
-void SynthEngine::flush_pending_note_ons(uint8_t channel, uint8_t note) noexcept
-{
-	auto& pending = pending_note_ons_[channel];
-	if (pending.size == 0)
-		return;
-	size_t kept = 0;
-	for (size_t i = 0; i < pending.size; ++i)
-	{
-		const uint16_t key = pending.touched[i];
-		const auto pitch = static_cast<uint8_t>(key >> 7);
-		if (note != 0xff && pitch != note)
-		{
-			pending.touched[kept++] = key;
-			continue;
-		}
-		note_on_batch(channel, pitch, static_cast<uint8_t>(key & 0x7f), pending.counts[key]);
-		pending.counts[key] = 0;
-	}
-	pending.size = kept;
-}
-
 void SynthEngine::consume_short_messages(
 	const uint32_t* messages,
 	size_t count,
@@ -957,82 +925,30 @@ void SynthEngine::consume_short_messages(
 		return;
 
 	midi_tick_ = tick;
-	for (size_t index = 0; index < count;)
+	// Only consecutive identical events can form a run. Even a different key
+	// or channel can affect which voice is stolen at the next onset.
+	for (size_t i = 0; i < count;)
 	{
-		const uint32_t message = messages[index];
-		const uint8_t status = static_cast<uint8_t>(message & 0xff);
-		const uint8_t data1 = static_cast<uint8_t>((message >> 8) & 0x7f);
-		const uint8_t data2 = static_cast<uint8_t>((message >> 16) & 0x7f);
-		const uint8_t command = status & 0xf0;
-		const uint8_t channel = status & 0x0f;
-		const bool note_on_message = command == 0x90 && data2 != 0;
-		const bool note_off_message = command == 0x80 || (command == 0x90 && data2 == 0);
-
-		if (note_on_message)
+		const size_t start = i;
+		const uint32_t message = messages[i++];
+		const uint8_t command = message & 0xf0;
+		if (voice_model_ != VoiceModel::Cohorts || !cohort_engine_ ||
+			(command != 0x80 && command != 0x90))
 		{
-			// Buffer for batch merging. Flushed on note-off for the same note,
-			// channel-state-changing control changes, or at the end of the block.
-			const uint16_t key = (data1 << 7) | data2;
-			auto& pending = pending_note_ons_[channel];
-			if (pending.counts[key]++ == 0)
-				pending.touched[pending.size++] = key;
-			++index;
-			continue;
-		}
-
-		if (!note_on_message && !note_off_message)
-		{
-			// Flush buffered note-ons before channel-state-changing controls so
-			// they render with the previous channel state.
-			if (command == 0xb0) // control change
-			{
-				switch (data1)
-				{
-				case 7: case 10: case 11: case 39: case 42: case 43:
-				case 71: case 74:
-					flush_pending_note_ons(channel);
-					break;
-				}
-			}
-			else if (command == 0xc0 || command == 0xe0) // program change, pitch bend
-				flush_pending_note_ons(channel);
-
 			consume_short_message(message);
-			++index;
 			continue;
 		}
 
-		// Note-off: flush any buffered note-ons for this note first, so they
-		// are allocated before being released.
-		if (note_off_message)
-			flush_pending_note_ons(channel, data1);
-
-		size_t end = index + 1;
-		while (end < count)
-		{
-			const uint32_t next = messages[end];
-			const uint8_t next_status = static_cast<uint8_t>(next & 0xff);
-			const uint8_t next_data1 = static_cast<uint8_t>((next >> 8) & 0x7f);
-			const uint8_t next_data2 = static_cast<uint8_t>((next >> 16) & 0x7f);
-			const uint8_t next_command = next_status & 0xf0;
-			const bool next_note_on = next_command == 0x90 && next_data2 != 0;
-			const bool next_note_off = next_command == 0x80 ||
-				(next_command == 0x90 && next_data2 == 0);
-			if ((next_status & 0x0f) != channel || next_data1 != data1 ||
-				next_note_on != note_on_message || next_note_off != note_off_message ||
-				(note_on_message && next_data2 != data2))
-				break;
-			++end;
-		}
-		const uint64_t run = end - index;
-		note_off_batch(channel, data1, run);
-		index = end;
+		const uint8_t channel = message & 0x0f;
+		const uint8_t note = (message >> 8) & 0x7f;
+		const uint8_t velocity = (message >> 16) & 0x7f;
+		while (i < count && messages[i] == message)
+			++i;
+		if (command == 0x90 && velocity != 0)
+			cohort_engine_->note_on_batch(*this, channel, note, velocity, i - start, i - start > 1);
+		else
+			cohort_engine_->note_off_batch(*this, channel, note, i - start);
 	}
-
-	// Flush any remaining buffered note-ons before returning.
-	for (uint8_t channel = 0; channel < 16; ++channel)
-		flush_pending_note_ons(channel);
-
 	midi_tick_.reset();
 }
 

@@ -317,13 +317,6 @@ private:
 	mutable std::array<std::unordered_map<uint64_t, std::array<float, 2>>, 16> gain_cache_;
 	mutable std::array<std::unordered_map<uint64_t, detail::FilterCoefficients>, 16>
 		filter_cache_;
-
-	// Keep the per-channel batch tables off the playback thread's stack.
-	struct PendingNoteOns;
-	std::unique_ptr<PendingNoteOns[]> pending_note_ons_;
-
-	// Flush buffered note-ons for a channel (0xff note = flush all).
-	void flush_pending_note_ons(uint8_t channel, uint8_t note = 0xff) noexcept;
 };
 
 } // namespace safsyn

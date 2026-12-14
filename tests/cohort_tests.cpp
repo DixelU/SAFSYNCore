@@ -634,6 +634,95 @@ void test_onset_controller_changes()
 	}
 }
 
+void test_deferred_attacks()
+{
+	// The uncapped engine initializes every voice immediately. A finite limit
+	// enables deferral, with enough room here to compare the same slot order.
+	auto bank = make_bank(48000, true, 0.003f, 0.04f);
+	bank.regions.front().filter_cutoff_cents = 8400.0f;
+	safsyn::SynthEngine eager, limited;
+	eager.set_voice_model(safsyn::VoiceModel::Cohorts);
+	limited.set_voice_model(safsyn::VoiceModel::Cohorts, 32);
+	for (auto* engine : {&eager, &limited})
+		engine->set_soundfont(&bank);
+	for (uint8_t controller : {10, 42, 71, 72, 74, 121, 7, 11})
+	{
+		for (auto* engine : {&eager, &limited})
+		{
+			engine->reset();
+			engine->control_change(0, 10, 34);
+			engine->control_change(0, 74, 70);
+			engine->note_on_batch(0, 60, 90, 4);
+			engine->note_on(0, 64, 127);
+			engine->note_on(0, 60, 90);
+			engine->note_off(0, 64); // Whole release before the attack runs.
+			engine->note_off_batch(0, 60, 2); // Split a merged onset.
+			engine->note_on(0, 67, 80);
+			engine->control_change(0, controller, 100);
+			engine->note_on(0, 67, 80);
+			engine->note_on(1, 62, 95);
+			engine->control_change(1, 120, 0);
+		}
+		check(render(eager, 512) == render(limited, 512) &&
+			eager.active_voice_count() == limited.active_voice_count() &&
+			eager.active_cohort_count() == limited.active_cohort_count(),
+			"deferred attacks preserve splits, channel controls and pre-render releases");
+	}
+
+	limited.set_voice_model(safsyn::VoiceModel::Cohorts, 1);
+	limited.reset();
+	limited.note_on_batch(0, 60, 120, 3);
+	limited.note_off_batch(0, 60, 3);
+	limited.note_on(0, 62, 100);
+	limited.note_on(0, 64, 70);
+	limited.note_off(0, 62); // The stolen note still owns this note-off.
+	check(limited.stats().cohort_capacity_steals == 2 && limited.stats().stolen_voices == 4 &&
+		limited.active_voice_count() == 1 && limited.active_cohort_count() == 1,
+		"pre-render steals retain logical counts and invalidate old handles");
+	eager.reset();
+	eager.note_on(0, 64, 70);
+	check(render(eager, 512) == render(limited, 512),
+		"a reused deferred slot plays only the survivor without a steal fade");
+}
+
+void test_midi_runs_at_capacity()
+{
+	// A full release in one operation would skip the first split and its
+	// associated steal. Exercise both direct releases and pedal-up.
+	for (bool layered : {false, true})
+	for (bool sustain : {false, true})
+	{
+		auto bank = make_bank(48000, true, 0.001f);
+		if (layered)
+		{
+			auto layer = bank.regions.front();
+			layer.attenuation = 0.5f;
+			bank.regions.push_back(layer);
+		}
+		safsyn::SynthEngine reference, batched;
+		for (auto* engine : {&reference, &batched})
+		{
+			engine->set_voice_model(safsyn::VoiceModel::Cohorts, 2);
+			engine->set_soundfont(&bank);
+			if (sustain)
+				engine->control_change(0, 64, 127);
+		}
+		constexpr std::array<uint32_t, 10> messages{
+			0x00504291, 0x007f3c90, 0x007f3c90, 0x007f3c90, 0x007f3c90,
+			0x00003c80, 0x00003c80, 0x00003c80, 0x00003c80, 0x000040b0};
+		for (uint32_t message : messages)
+			reference.consume_short_message(message);
+		batched.consume_short_messages(messages.data(), messages.size());
+		check(reference.stats().cohort_capacity_steals != 0 &&
+			reference.stats().cohort_capacity_steals == batched.stats().cohort_capacity_steals &&
+			reference.stats().cohort_splits == batched.stats().cohort_splits &&
+			reference.stats().stolen_voices == batched.stats().stolen_voices &&
+			reference.active_voice_count() == batched.active_voice_count() &&
+			render(reference, 256) == render(batched, 256),
+			"bounded MIDI runs preserve scalar admission, release splits and channel order");
+	}
+}
+
 void test_block_and_seed_determinism()
 {
 	auto bank = make_bank(3200, true);
@@ -817,6 +906,23 @@ void test_parallel_stolen_tails()
 
 void test_steal_state_changes()
 {
+	{
+		auto bank = make_bank(1000);
+		safsyn::SynthEngine engine(1000, 3);
+		engine.set_voice_model(safsyn::VoiceModel::Cohorts, 3);
+		engine.set_soundfont(&bank);
+		engine.control_change(0, 11, 0);
+		engine.control_change(0, 64, 127);
+		engine.note_on_batch(0, 60, 100, 2);
+		engine.note_on_batch(0, 61, 127, 3);
+		engine.note_on(0, 62, 100);
+		engine.note_on(0, 63, 40); // Steals 62 and caches the muted levels.
+		engine.note_off(0, 60);
+		engine.control_change(0, 121, 0); // Splits 60 with expression restored.
+		check(engine.stats().stolen_voices == 2 && engine.stats().cohort_capacity_steals == 2,
+			"reset controllers ranks the quiet note before the loud group during pedal-up");
+	}
+
 	// Multiplicities identify the victim without depending on sample rounding:
 	// A has one voice, B two, and every other candidate eight.
 	for (auto mode : {safsyn::PhaseMode::Coherent, safsyn::PhaseMode::Analytic})
@@ -1333,6 +1439,8 @@ int main()
 	test_linked_stereo_and_one_shot();
 	test_cross_run_merging_and_dynamic_growth();
 	test_onset_controller_changes();
+	test_deferred_attacks();
+	test_midi_runs_at_capacity();
 	test_block_and_seed_determinism();
 	test_safety_limit_stealing();
 	test_stolen_tails();

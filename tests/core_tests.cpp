@@ -937,8 +937,7 @@ void test_batched_note_range()
 	safsyn::SynthEngine engine(1000, 8);
 	engine.set_soundfont(&bank);
 	engine.set_voice_model(safsyn::VoiceModel::Cohorts);
-	// A stride of 256 aliases channel 0's note 64 with channel 1's note 0,
-	// and puts channel 15's note 127 past the end of the table.
+	// Include the highest pitch and channel, and a zero-velocity note-on.
 	constexpr std::array<uint32_t, 6> messages{
 		0x007f4090, 0x007f0091, 0x007f7f9f, 0x00013f9f, 0x007f7f9f, 0x00007f8f};
 	engine.consume_short_messages(messages.data(), messages.size());
@@ -951,6 +950,34 @@ void test_batched_note_range()
 	engine.consume_short_messages(releases.data(), releases.size());
 	engine.render_audio(audio.data(), 8);
 	check(engine.active_voice_count() == 0, "batched notes retain their channel and pitch");
+}
+
+void test_midi_batch_order()
+{
+	for (auto model : {safsyn::VoiceModel::Individual, safsyn::VoiceModel::Cohorts})
+	{
+		auto bank = make_constant_bank();
+		bank.regions.front().release = 0.0f;
+		safsyn::SynthEngine engine(1000, 8);
+		engine.set_voice_model(model, 8);
+		engine.set_soundfont(&bank);
+		constexpr std::array<uint32_t, 2> silence{0x007f3c90, 0x000078b0};
+		engine.consume_short_messages(silence.data(), silence.size());
+		check(engine.active_voice_count() == 0, "CC120 silences earlier onsets in its batch");
+
+		// A, B, A followed by one release must leave A and B, not A and A.
+		constexpr std::array<uint32_t, 4> velocities{
+			0x007f3c90, 0x00013c90, 0x007f3c90, 0x00003c80};
+		engine.consume_short_messages(velocities.data(), velocities.size());
+		std::array<float, 16> batched{}, scalar{};
+		engine.render_audio(batched.data(), 8);
+		engine.reset();
+		for (uint32_t message : velocities)
+			engine.consume_short_message(message);
+		engine.render_audio(scalar.data(), 8);
+		check(batched == scalar && batched.front() != 0.0f,
+			"separated equal velocities retain newest-first note-off order");
+	}
 }
 
 void test_voice_stealing_and_midi_messages()
@@ -1278,6 +1305,7 @@ int main(int argc, char** argv)
 	test_determinism_and_block_invariance();
 	test_interpolation_pitch_and_stereo();
 	test_batched_note_range();
+	test_midi_batch_order();
 	test_voice_stealing_and_midi_messages();
 	test_channel_preset_selection_and_stress_mode();
 	test_sf2_preset_loader(test_directory);
