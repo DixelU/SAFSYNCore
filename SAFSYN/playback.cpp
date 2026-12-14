@@ -171,6 +171,18 @@ struct BufferedSynth::Impl
 			bool has_event = false, tail = false;
 			uint64_t cursor = 0, tail_end = 0, applied_generation = generation.load();
 
+			// Pre-parsed SMF events: parsed once up front so the producer loop
+			// never blocks on stream parsing during rendering.
+			struct SmfPlaybackEntry
+			{
+				uint64_t sample = 0;
+				uint64_t tick = 0;
+				uint32_t message = 0;
+				bool master = false;
+			};
+			std::vector<SmfPlaybackEntry> smf_playback;
+			size_t smf_cursor = 0;
+
 			// Live events wait here, in queue order, for the frame they play at.
 			struct PendingEvent
 			{
@@ -269,7 +281,38 @@ struct BufferedSynth::Impl
 				}
 				dispatch(count);
 			};
-			if (midi) { stream.emplace(*midi, options.sample_rate); has_event = stream->next(next); }
+			if (midi)
+	{
+		ScheduledSmfStream temp_stream(*midi, options.sample_rate);
+		ScheduledSmfEvent event;
+		while (temp_stream.next(event))
+		{
+			if (event.event.kind == SmfEventKind::Channel)
+			{
+				smf_playback.push_back({
+					event.sample,
+					event.event.tick,
+					event.event.status | (uint32_t{event.event.data1} << 8) |
+						(uint32_t{event.event.data2} << 16),
+					false});
+			}
+			else if (event.event.kind == SmfEventKind::SystemExclusive)
+			{
+				uint16_t volume = 0;
+				if (decode_universal_master_volume(*midi, event.event, volume))
+				{
+					smf_playback.push_back({
+						event.sample,
+						event.event.tick,
+						0xFFFF0000 | volume,
+						true});
+				}
+			}
+		}
+		if (!temp_stream.good())
+			throw std::runtime_error(temp_stream.diagnostics().empty() ?
+				"MIDI stream failed" : temp_stream.diagnostics().front().message);
+	}
 			auto check_stream = [&] {
 				if (stream && !stream->good())
 					throw std::runtime_error(stream->diagnostics().empty() ?
@@ -316,18 +359,20 @@ struct BufferedSynth::Impl
 				{
 					if (!midi)
 						dispatch_live(live_dispatched);
-					if (midi && has_event && next.sample <= cursor)
+					if (midi && smf_cursor < smf_playback.size() &&
+			smf_playback[smf_cursor].sample <= cursor)
 					{
 						size_t count = 0;
-						while (has_event && next.sample <= cursor && !stopping.load())
+						while (smf_cursor < smf_playback.size() &&
+				smf_playback[smf_cursor].sample <= cursor && !stopping.load())
 						{
-							if (next.event.tick != batch_tick)
+							if (entry.tick != batch_tick)
 							{
 								dispatch(count);
-								batch_tick = next.event.tick;
+								batch_tick = entry.tick;
 							}
 							++current.scheduled_events;
-							if (next.event.kind == SmfEventKind::Channel)
+							if (!entry.master)
 								batch[count++] = next.event.status | (uint32_t{next.event.data1} << 8) |
 									(uint32_t{next.event.data2} << 16);
 							else if (next.event.kind == SmfEventKind::SystemExclusive)
@@ -339,7 +384,7 @@ struct BufferedSynth::Impl
 							}
 							if (count == batch.size())
 								dispatch(count);
-							has_event = stream->next(next);
+							++smf_cursor;
 						}
 						dispatch(count);
 					}
@@ -353,7 +398,9 @@ struct BufferedSynth::Impl
 					}
 					if (tail && (cursor >= tail_end || !engine.has_active_audio())) break;
 					uint32_t count = options.block_frames - frames;
-					if (has_event) count = static_cast<uint32_t>((std::min)(uint64_t{count}, next.sample - cursor));
+					if (midi && smf_cursor < smf_playback.size())
+			count = static_cast<uint32_t>((std::min)(uint64_t{count},
+				smf_playback[smf_cursor].sample - cursor));
 					if (!pending.empty() && grid_frame(pending.front().frame) > cursor)
 						count = static_cast<uint32_t>((std::min)(uint64_t{count},
 							grid_frame(pending.front().frame) - cursor));
