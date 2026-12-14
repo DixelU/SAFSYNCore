@@ -106,7 +106,12 @@ void SynthEngine::set_soundfont(const Soundfont* soundfont) noexcept
 	region_index_.reset();
 	for (auto& cache : gain_cache_) cache.clear();
 	for (auto& cache : filter_cache_) cache.clear();
-	for (auto& buffer : pending_note_ons_) buffer.clear();
+	for (size_t channel = 0; channel < pending_note_ons_.size(); ++channel)
+	{
+		auto& counts = pending_note_ons_[channel];
+		for (uint16_t key : pending_note_touched_[channel]) counts[key] = 0;
+		pending_note_touched_[channel].clear();
+	}
 	if (soundfont)
 		try { region_index_ = std::make_unique<RegionIndex>(*soundfont); }
 		catch (...) { /* Preserve playback via the reference scan if preparation fails. */ }
@@ -159,7 +164,12 @@ void SynthEngine::reset() noexcept
 	stats_ = {};
 	for (auto& cache : gain_cache_) cache.clear();
 	for (auto& cache : filter_cache_) cache.clear();
-	for (auto& buffer : pending_note_ons_) buffer.clear();
+	for (size_t channel = 0; channel < pending_note_ons_.size(); ++channel)
+	{
+		auto& counts = pending_note_ons_[channel];
+		for (uint16_t key : pending_note_touched_[channel]) counts[key] = 0;
+		pending_note_touched_[channel].clear();
+	}
 }
 
 void SynthEngine::silence_all() noexcept
@@ -920,28 +930,38 @@ void SynthEngine::consume_short_message(uint32_t message) noexcept
 
 void SynthEngine::flush_pending_note_ons(uint8_t channel, uint8_t note) noexcept
 {
-	auto& buffer = pending_note_ons_[channel];
-	if (buffer.empty())
+	auto& counts = pending_note_ons_[channel];
+	auto& touched = pending_note_touched_[channel];
+	if (touched.empty())
 		return;
 	if (note == 0xff)
 	{
-		for (auto& [key, count] : buffer)
-			note_on_batch(channel, static_cast<uint8_t>(key >> 8),
+		for (uint16_t key : touched)
+			if (const uint64_t count = counts[key])
+			{
+				counts[key] = 0;
+				note_on_batch(channel, static_cast<uint8_t>(key >> 8),
 				static_cast<uint8_t>(key & 0xff), count);
-		buffer.clear();
+			}
+		touched.clear();
 	}
 	else
 	{
-		for (auto it = buffer.begin(); it != buffer.end(); )
+		for (size_t read = 0; read < touched.size(); )
 		{
-			if (static_cast<uint8_t>(it->first >> 8) == note)
+			const uint16_t key = touched[read];
+			if (static_cast<uint8_t>(key >> 8) == note)
 			{
-				note_on_batch(channel, static_cast<uint8_t>(it->first >> 8),
-					static_cast<uint8_t>(it->first & 0xff), it->second);
-				it = buffer.erase(it);
+				if (const uint64_t count = counts[key])
+			{
+				counts[key] = 0;
+				note_on_batch(channel, static_cast<uint8_t>(key >> 8),
+					static_cast<uint8_t>(key & 0xff), count);
+			}
+			touched.erase(touched.begin() + read);
 			}
 			else
-				++it;
+				++read;
 		}
 	}
 }
@@ -971,7 +991,9 @@ void SynthEngine::consume_short_messages(
 			// Buffer for batch merging. Flushed on note-off for the same note,
 			// channel-state-changing control changes, or at the end of the block.
 			const uint16_t key = (static_cast<uint16_t>(data1) << 8) | data2;
-			pending_note_ons_[channel][key] += 1;
+			auto& counts = pending_note_ons_[channel];
+		if (counts[key]++ == 0)
+			pending_note_touched_[channel].push_back(key);
 			++index;
 			continue;
 		}

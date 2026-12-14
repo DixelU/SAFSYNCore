@@ -321,8 +321,11 @@ private:
 	// Note-ons buffered within a single consume_short_messages() call so that
 	// repeated note-ons for the same (channel, note, velocity) can be merged
 	// into one batch, avoiding per-note region/phase/gain/filter/allocation
-	// overhead. Keyed per channel by (note << 8) | velocity, value is the count.
-	std::array<std::unordered_map<uint16_t, uint64_t>, 16> pending_note_ons_;
+	// overhead. Flat per-channel storage keyed by (note << 8) | velocity: O(1)
+	// increments with no hashing or per-key allocation. Touched keys are
+	// remembered so a flush only visits keys that actually carry a count.
+	std::array<std::array<uint64_t, 16384>, 16> pending_note_ons_{};
+	std::array<std::vector<uint16_t>, 16> pending_note_touched_;
 
 	// Flush buffered note-ons for a channel (0xff note = flush all).
 	void flush_pending_note_ons(uint8_t channel, uint8_t note = 0xff) noexcept;

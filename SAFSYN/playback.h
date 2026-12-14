@@ -101,6 +101,14 @@ public:
 	MidiEnqueueResult try_enqueue_short_message(uint32_t message,
 		std::optional<uint64_t> tick = {},
 		std::optional<MidiClock::time_point> due = {}) noexcept;
+	// Queues a prefix of the span while holding the synth reference once for
+	// the whole span instead of once per message. All messages share tick/due.
+	// Returns how many were queued; 'last' says why a shorter prefix stopped
+	// (full or unavailable) and is 'queued' when every message went through.
+	std::size_t try_enqueue_short_messages(std::span<const std::uint32_t> messages,
+		std::optional<uint64_t> tick,
+		std::optional<MidiClock::time_point> due,
+		MidiEnqueueResult& last) noexcept;
 	bool enqueue_master_volume(uint16_t value) noexcept;
 	// Invalidates queued live events and resets controllers/voices on producer.
 	void panic() noexcept;

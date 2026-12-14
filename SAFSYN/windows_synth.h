@@ -3,6 +3,7 @@
 #include "playback.h"
 
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,13 @@ public:
 	MidiEnqueueResult try_send_short_message(uint32_t message,
 		std::optional<uint64_t> tick = {},
 		std::optional<MidiClock::time_point> due = {}) noexcept;
+	// Queues a prefix of the span while holding the synth reference once for
+	// the whole span instead of once per message; see
+	// BufferedSynth::try_enqueue_short_messages. Returns how many were queued.
+	std::size_t try_send_short_messages(std::span<const std::uint32_t> messages,
+		std::optional<uint64_t> tick,
+		std::optional<MidiClock::time_point> due,
+		MidiEnqueueResult& last) noexcept;
 	void panic() noexcept;
 	WindowsSynthStats stats() const;
 private:

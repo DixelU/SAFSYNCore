@@ -429,6 +429,18 @@ MidiEnqueueResult WindowsSynth::try_send_short_message(uint32_t message,
 	return impl_->synth ? impl_->synth->try_enqueue_short_message(message, tick, due)
 		: MidiEnqueueResult::Unavailable;
 }
+std::size_t WindowsSynth::try_send_short_messages(std::span<const std::uint32_t> messages,
+	std::optional<uint64_t> tick, std::optional<MidiClock::time_point> due,
+	MidiEnqueueResult& last) noexcept
+{
+	std::lock_guard lock(impl_->mutex);
+	if (!impl_->synth)
+	{
+		last = MidiEnqueueResult::Unavailable;
+		return 0;
+	}
+	return impl_->synth->try_enqueue_short_messages(messages, tick, due, last);
+}
 void WindowsSynth::panic() noexcept
 {
 	std::lock_guard lock(impl_->mutex);

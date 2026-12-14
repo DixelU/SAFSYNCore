@@ -212,6 +212,22 @@ int main(int argc, char** argv)
 			start_distinct(stealing, ordinal, 7);
 	});
 
+	// No-steal floor: dynamic cohort growth without a capacity ceiling, so no
+	// victim search happens at all. Shows how much of the per-event cost is
+	// stealing versus everything else.
+	safsyn::SynthEngine growing(48000, 0);
+	growing.set_voice_model(safsyn::VoiceModel::Cohorts, 0);
+	growing.set_soundfont(&bank);
+	for (uint64_t ordinal = 0; ordinal < iterations; ++ordinal)
+		start_distinct(growing, ordinal, 7);
+	const double grow_ms = time_ms([&] {
+		for (uint64_t ordinal = iterations; ordinal < iterations * 2; ++ordinal)
+			start_distinct(growing, ordinal, 7);
+	});
+	std::cout << "grow_ms=" << grow_ms
+		<< " grow_ns_per_event=" << grow_ms * 1.0e6 / iterations
+		<< " grow_cohorts=" << growing.stats().peak_active_cohorts << '\n';
+
 	safsyn::SynthEngine pitching(48000, capacity);
 	pitching.set_voice_model(safsyn::VoiceModel::Cohorts, capacity);
 	pitching.set_soundfont(&bank);

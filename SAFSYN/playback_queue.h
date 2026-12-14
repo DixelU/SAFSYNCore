@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -59,6 +60,31 @@ public:
 			else if (sequence < position) return false;
 			else position = write_.load(std::memory_order_relaxed);
 		}
+	}
+	// Pushes a contiguous span: every target cell is verified free, then the
+	// whole span reserves one write cursor in a single atomic exchange. The
+	// caller must serialize producers (the synth lock does this); with a single
+	// producer a non-empty span is accepted in full unless the queue is full.
+	// Returns how many messages were queued - zero means none were, and nothing
+	// is left half-pushed.
+	std::size_t push_span(std::span<const T> values) noexcept
+	{
+		if (values.empty()) return 0;
+		uint64_t position = write_.load(std::memory_order_relaxed);
+		const size_t count = values.size();
+		for (size_t i = 0; i < count; ++i)
+			if (cells_[index(position + i)].sequence.load(std::memory_order_acquire) != position + i)
+				return 0;
+		if (!write_.compare_exchange_strong(position, position + uint64_t{count},
+			std::memory_order_relaxed, std::memory_order_relaxed))
+			return 0;
+		for (size_t i = 0; i < count; ++i)
+		{
+			auto& cell = cells_[index(position + i)];
+			cell.value = values[i];
+			cell.sequence.store(position + i + 1, std::memory_order_release);
+		}
+		return count;
 	}
 	bool pop(T& value) noexcept
 	{

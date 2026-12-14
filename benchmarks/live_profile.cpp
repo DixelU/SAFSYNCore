@@ -112,12 +112,11 @@ int profile_blocks(const Options& options, const safsyn::Soundfont& bank,
 	engine.set_voice_model(safsyn::VoiceModel::Cohorts, options.maximum_cohorts);
 	engine.set_render_threads(*std::max_element(options.threads.begin(), options.threads.end()));
 	engine.set_soundfont(&bank);
-	if (options.analytic)
-	{
-		safsyn::PhaseSettings phase;
-		phase.mode = safsyn::PhaseMode::Analytic;
-		engine.set_phase_settings(phase);
-	}
+	// Coherent (direct sampling) is the default phase mode; configure it like the
+	// real playback path does before preparing playback.
+	safsyn::PhaseSettings phase;
+	if (options.analytic) phase.mode = safsyn::PhaseMode::Analytic;
+	engine.set_phase_settings(phase);
 	const auto started = Clock::now();
 	engine.prepare_playback(options.block_frames);
 	std::cerr << "prepare: " << seconds_since(started) << " s\n";

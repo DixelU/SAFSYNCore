@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <thread>
 
@@ -166,9 +167,7 @@ struct BufferedSynth::Impl
 				engine.consume_short_messages(batch.data(), count, batch_tick);
 				count = 0;
 			};
-			std::optional<ScheduledSmfStream> stream;
-			ScheduledSmfEvent next;
-			bool has_event = false, tail = false;
+			bool tail = false;
 			uint64_t cursor = 0, tail_end = 0, applied_generation = generation.load();
 
 			// Pre-parsed SMF events: parsed once up front so the producer loop
@@ -313,11 +312,6 @@ struct BufferedSynth::Impl
 			throw std::runtime_error(temp_stream.diagnostics().empty() ?
 				"MIDI stream failed" : temp_stream.diagnostics().front().message);
 	}
-			auto check_stream = [&] {
-				if (stream && !stream->good())
-					throw std::runtime_error(stream->diagnostics().empty() ?
-						"MIDI stream failed" : stream->diagnostics().front().message);
-			};
 			auto sanitize = [&] {
 				for (float& sample : output)
 				{
@@ -366,6 +360,7 @@ struct BufferedSynth::Impl
 						while (smf_cursor < smf_playback.size() &&
 				smf_playback[smf_cursor].sample <= cursor && !stopping.load())
 						{
+							const auto& entry = smf_playback[smf_cursor];
 							if (entry.tick != batch_tick)
 							{
 								dispatch(count);
@@ -373,14 +368,11 @@ struct BufferedSynth::Impl
 							}
 							++current.scheduled_events;
 							if (!entry.master)
-								batch[count++] = next.event.status | (uint32_t{next.event.data1} << 8) |
-									(uint32_t{next.event.data2} << 16);
-							else if (next.event.kind == SmfEventKind::SystemExclusive)
+								batch[count++] = entry.message;
+							else
 							{
 								dispatch(count);
-								uint16_t volume = 0;
-								if (decode_universal_master_volume(*midi, next.event, volume))
-									engine.set_master_volume(volume);
+								engine.set_master_volume(static_cast<uint16_t>(entry.message));
 							}
 							if (count == batch.size())
 								dispatch(count);
@@ -388,10 +380,9 @@ struct BufferedSynth::Impl
 						}
 						dispatch(count);
 					}
-					if (midi && !has_event && !tail)
+					if (midi && smf_cursor >= smf_playback.size() && !tail)
 					{
-						check_stream();
-						tail = true;
+							tail = true;
 						tail_end = cursor + uint64_t{options.maximum_tail_seconds} * options.sample_rate;
 						for (uint8_t ch = 0; ch < 16; ++ch)
 						{ engine.control_change(ch, 64, 0); engine.control_change(ch, 123, 0); }
@@ -483,6 +474,44 @@ struct BufferedSynth::Impl
 		generation.fetch_add(1, std::memory_order_release);
 		return false;
 	}
+	// Queues a prefix of the span while holding the synth reference once for
+	// the whole span instead of once per message. The caller (WindowsSynth)
+	// serializes producers with its mutex, so the queue's batch reservation
+	// never races another producer. All messages share tick/due: one clock
+	// read serves the entire span.
+	std::size_t try_enqueue_short_messages(std::span<const std::uint32_t> messages,
+		std::optional<std::uint64_t> tick,
+		std::optional<MidiClock::time_point> due,
+		MidiEnqueueResult& last) noexcept
+	{
+		if (midi || stopping.load(std::memory_order_acquire) || finished.load(std::memory_order_acquire))
+		{
+			last = MidiEnqueueResult::Unavailable;
+			return 0;
+		}
+		const auto event_generation = this->generation.load(std::memory_order_acquire);
+		const auto due_point = due ? *due : MidiClock::now();
+		// Chunks of 1024 match the runs the sender hands over; bigger spans are
+		// split so the scratch buffer stays on the stack.
+		static constexpr size_t chunk = 1024;
+		MidiEvent scratch[chunk]{};
+		std::size_t sent = 0;
+		while (sent < messages.size())
+		{
+			const size_t take = (std::min)(messages.size() - sent, chunk);
+			for (size_t i = 0; i < take; ++i)
+				scratch[i] = {event_generation, messages[sent + i], false, tick, due_point};
+			const auto pushed = events.push_span({scratch, take});
+			if (pushed == 0)
+			{
+				last = MidiEnqueueResult::Full;
+				return sent;
+			}
+			sent += pushed;
+		}
+		last = sent == messages.size() ? MidiEnqueueResult::Queued : MidiEnqueueResult::Full;
+		return sent;
+	}
 };
 
 BufferedSynth::BufferedSynth(std::shared_ptr<const Soundfont> bank, const PlaybackOptions& options,
@@ -503,6 +532,10 @@ bool BufferedSynth::enqueue_short_message(uint32_t message) noexcept { return im
 MidiEnqueueResult BufferedSynth::try_enqueue_short_message(uint32_t message,
 	std::optional<uint64_t> tick, std::optional<MidiClock::time_point> due) noexcept
 { return impl_->try_enqueue(message, false, tick, due); }
+std::size_t BufferedSynth::try_enqueue_short_messages(std::span<const std::uint32_t> messages,
+	std::optional<uint64_t> tick, std::optional<MidiClock::time_point> due,
+	MidiEnqueueResult& last) noexcept
+{ return impl_->try_enqueue_short_messages(messages, tick, due, last); }
 bool BufferedSynth::enqueue_master_volume(uint16_t value) noexcept { return impl_->enqueue(value & 16383, true); }
 void BufferedSynth::panic() noexcept { impl_->generation.fetch_add(1, std::memory_order_release); }
 void BufferedSynth::report_input_loss() noexcept { impl_->rejected.fetch_add(1); panic(); }
