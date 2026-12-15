@@ -718,6 +718,29 @@ void test_deferred_attacks()
 		"a reused deferred slot plays only the survivor without a steal fade");
 }
 
+void test_repeated_exclusive_notes()
+{
+	auto bank = make_bank(48000, false, 0.002f);
+	bank.regions.front().exclusive_class = 1;
+	safsyn::SynthEngine single, batched;
+	for (auto* engine : {&single, &batched})
+	{
+		engine->set_voice_model(safsyn::VoiceModel::Cohorts, 2);
+		engine->set_soundfont(&bank);
+	}
+	// Each silent attack chokes its predecessor and reuses its slot.
+	for (int i = 0; i < 8; ++i)
+		single.note_on(0, 60, 100);
+	batched.note_on_batch(0, 60, 100, 8);
+	check(batched.stats().cohorts_created == 8 && batched.stats().stolen_voices == 0 &&
+		batched.active_voice_count() == 1 && render(single, 64) == render(batched, 64),
+		"an exclusive batch chokes before every onset in MIDI order");
+	batched.note_off_batch(0, 60, 8);
+	single.note_off(0, 60);
+	check(batched.stats().cohorts_created == 9 && render(single, 256) == render(batched, 256),
+		"only the surviving attack enters release after slot reuse");
+}
+
 void test_midi_runs_at_capacity()
 {
 	// A full release in one operation would skip the first split and its
@@ -1474,6 +1497,7 @@ int main()
 	test_cross_run_merging_and_dynamic_growth();
 	test_onset_controller_changes();
 	test_deferred_attacks();
+	test_repeated_exclusive_notes();
 	test_midi_runs_at_capacity();
 	test_block_and_seed_determinism();
 	test_safety_limit_stealing();

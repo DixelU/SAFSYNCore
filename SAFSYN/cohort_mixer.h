@@ -19,7 +19,6 @@ struct StableHandle
 struct PhaseAggregate
 {
 	uint64_t multiplicity = 0;
-	uint64_t coherent_count = 0;
 	uint64_t transformed_count = 0;
 	double cosine_left = 0.0;
 	double sine_left = 0.0;
@@ -37,6 +36,8 @@ struct PhaseAggregate
 	detail::StereoFilterState protected_filter;
 	detail::StereoFilterState changed_filter;
 	detail::StereoFilterState quadrature_filter;
+
+	uint64_t coherent_count() const noexcept { return multiplicity - transformed_count; }
 
 	// Without a protected attack every blend is exactly one: the protected basis
 	// only ever filters zeros and the changed basis equals the original one.
@@ -89,7 +90,7 @@ struct PhaseAggregate
 			const float a = original0[channel];
 			const float b = original1[channel];
 			const float original = original_filter.process(interpolate(a, b), channel, filter);
-			double result = static_cast<double>(original) * coherent_count;
+			double result = static_cast<double>(original) * coherent_count();
 			if (transformed_count != 0)
 			{
 				float changed = original;
@@ -115,45 +116,33 @@ struct PhaseAggregate
 		return output;
 	}
 
-	void add(const PhaseVoiceState& state, uint64_t count = 1)
+	void add(const PhaseVoiceState& state) noexcept
 	{
-		const uint64_t previous_multiplicity = multiplicity;
-		multiplicity += count;
-		if (previous_multiplicity == 0 && count == 1)
-		{
+		++multiplicity;
+		singleton_valid = multiplicity == 1;
+		if (singleton_valid)
 			singleton = state;
-			singleton_valid = true;
-		}
-		else
-			singleton_valid = false;
 		if (state.kind == PhaseVoiceState::Kind::Coherent)
-		{
-			coherent_count += count;
 			return;
-		}
-		transformed_count += count;
+		++transformed_count;
 		attack_hold_frames = state.attack_hold_frames;
 		attack_fade_frames = state.attack_fade_frames;
 		quadrature_left = state.quadrature_left;
 		quadrature_right = state.quadrature_right;
-		cosine_left += static_cast<double>(state.cosine) * state.scale_left * count;
-		sine_left += static_cast<double>(state.sine) * state.scale_left * count;
-		cosine_right += static_cast<double>(state.cosine) * state.scale_right * count;
-		sine_right += static_cast<double>(state.sine) * state.scale_right * count;
+		cosine_left += static_cast<double>(state.cosine) * state.scale_left;
+		sine_left += static_cast<double>(state.sine) * state.scale_left;
+		cosine_right += static_cast<double>(state.cosine) * state.scale_right;
+		sine_right += static_cast<double>(state.sine) * state.scale_right;
 	}
 
-	void add(const PhaseAggregate& other)
+	void add(const PhaseAggregate& other) noexcept
 	{
-		const uint64_t previous_multiplicity = multiplicity;
+		if (other.multiplicity == 0)
+			return;
 		multiplicity += other.multiplicity;
-		if (previous_multiplicity == 0 && other.multiplicity == 1 && other.singleton_valid)
-		{
+		singleton_valid = multiplicity == 1 && other.singleton_valid;
+		if (singleton_valid)
 			singleton = other.singleton;
-			singleton_valid = true;
-		}
-		else if (other.multiplicity != 0)
-			singleton_valid = false;
-		coherent_count += other.coherent_count;
 		transformed_count += other.transformed_count;
 		cosine_left += other.cosine_left;
 		sine_left += other.sine_left;
@@ -174,7 +163,6 @@ struct PhaseAggregate
 	void subtract(const PhaseAggregate& other) noexcept
 	{
 		multiplicity -= other.multiplicity;
-		coherent_count -= other.coherent_count;
 		transformed_count -= other.transformed_count;
 		cosine_left -= other.cosine_left;
 		sine_left -= other.sine_left;
@@ -198,7 +186,7 @@ struct PhaseAggregate
 			changed = static_cast<double>(original) * cosine -
 				static_cast<double>(quadrature[index]) * sine;
 		}
-		const double coherent = static_cast<double>(original) * coherent_count;
+		const double coherent = static_cast<double>(original) * coherent_count();
 		if (transformed_count == 0)
 			return static_cast<float>(coherent);
 		const double original_transformed = static_cast<double>(original) * transformed_count;
@@ -241,13 +229,24 @@ struct RenderCohort
 	float gain_r = 0.0f;
 	detail::GainRamp gain_ramp;
 	uint64_t birth_frame = 0;
-	uint64_t release_frame = 0;
 	uint64_t oldest_serial = 0;
 	StableHandle release_target;
 	uint64_t release_target_frame = 0;
 	PhaseAggregate phase;
 	detail::FilterRamp filter;
 };
+
+static inline void begin_decay_or_sustain(uint32_t sample_rate, RenderCohort& cohort) noexcept
+{
+	const auto& region = *cohort.region;
+	if (region.decay > 0.0f && region.sustain < 1.0f)
+	{
+		cohort.stage = CohortStage::Decay;
+		cohort.env_inc = (region.sustain - 1.0f) / (region.decay * sample_rate);
+	}
+	else
+		cohort.stage = CohortStage::Sustain;
+}
 
 // Internal linkage prevents the linker from substituting a copy compiled for
 // AVX2 into baseline code in non-inlined/debug builds.
@@ -264,30 +263,15 @@ static inline float advance_envelope(uint32_t sample_rate, RenderCohort& cohort)
 			cohort.env = 1.0f;
 			if (cohort.hold_samples_left > 0)
 				cohort.stage = CohortStage::Hold;
-			else if (cohort.region->decay > 0.0f && cohort.region->sustain < 1.0f)
-			{
-				cohort.stage = CohortStage::Decay;
-				cohort.env_inc = (cohort.region->sustain - 1.0f) /
-					(cohort.region->decay * sample_rate);
-			}
 			else
-				cohort.stage = CohortStage::Sustain;
+				begin_decay_or_sustain(sample_rate, cohort);
 		}
 		break;
 	case CohortStage::Hold:
 		if (cohort.hold_samples_left > 0)
 			--cohort.hold_samples_left;
 		if (cohort.hold_samples_left == 0)
-		{
-			if (cohort.region->decay > 0.0f && cohort.region->sustain < 1.0f)
-			{
-				cohort.stage = CohortStage::Decay;
-				cohort.env_inc = (cohort.region->sustain - 1.0f) /
-					(cohort.region->decay * sample_rate);
-			}
-			else
-				cohort.stage = CohortStage::Sustain;
-		}
+			begin_decay_or_sustain(sample_rate, cohort);
 		break;
 	case CohortStage::Decay:
 		cohort.env += cohort.env_inc;

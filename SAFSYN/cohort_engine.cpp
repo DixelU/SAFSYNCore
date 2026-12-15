@@ -168,6 +168,12 @@ struct CohortSlot
 	// A coherent attack can be stolen before any sample is needed. Until then
 	// only the onset fields, stage and phase multiplicity are live.
 	bool deferred = false;
+
+	void next_generation() noexcept
+	{
+		if (++generation == 0)
+			++generation;
+	}
 };
 
 // A steal probes up to 32 voices. Keep its linked list and comparison fields
@@ -346,17 +352,18 @@ struct CohortEngineState
 			return slot_count * chunk / chunk_count;
 		}
 
-		// One spare cache line between chunk buffers keeps their writers apart.
-		static size_t stride_for(size_t samples) noexcept
+		void prepare_buffers(size_t slots, size_t samples)
 		{
-			return (samples + 15) / 16 * 16 + 16;
-		}
-
-		size_t chunks_for(size_t slots, size_t samples) const noexcept
-		{
-			const size_t affordable = (std::max)(lanes(), maximum_audio_samples / stride_for(samples));
-			return (std::max)(size_t{1}, (std::min)({lanes() * chunks_per_lane,
+			// One spare cache line between chunk buffers keeps their writers apart.
+			slot_count = slots;
+			stride = (samples + 15) / 16 * 16 + 16;
+			const size_t affordable = (std::max)(lanes(), maximum_audio_samples / stride);
+			chunk_count = (std::max)(size_t{1}, (std::min)({lanes() * chunks_per_lane,
 				slots / minimum_chunk_slots, affordable}));
+			const size_t floats = chunk_count * stride;
+			if (audio.size() < floats) audio.resize(floats);
+			if (retired.size() < slots) retired.resize(slots);
+			if (chunks.size() < chunk_count) chunks.resize(chunk_count);
 		}
 
 		~ParallelRenderState()
@@ -371,7 +378,8 @@ struct CohortEngineState
 	};
 
 	std::vector<CohortSlot> cohorts;
-	std::vector<uint32_t> free_cohorts;
+	// A retired slot uses its channel link for the free list.
+	uint32_t first_free = invalid_index;
 	std::vector<StealInfo> steal_info;
 	// Reuse storage at key granularity. A burst moving across keys should
 	// not leave a peak-sized allocation behind on every key.
@@ -469,12 +477,16 @@ struct CohortEngineState
 			owner.stats_.peak_active_cohorts, active_cohort_count);
 	}
 
-	void update_average_multiplicity(SynthEngine& owner) noexcept
+	void record_onsets(SynthEngine& owner, uint64_t started, uint64_t created) noexcept
 	{
-		const uint64_t onset_cohorts = owner.stats_.logical_voices_started -
-			owner.stats_.logical_voices_merged;
-		owner.stats_.average_cohort_multiplicity = onset_cohorts == 0 ? 0.0 :
-			static_cast<double>(owner.stats_.logical_voices_started) / onset_cohorts;
+		auto& stats = owner.stats_;
+		stats.started_voices += started;
+		stats.logical_voices_started += started;
+		stats.logical_voices_merged += started - created;
+		stats.cohort_merges += started - created;
+		const auto onset_cohorts = stats.logical_voices_started - stats.logical_voices_merged;
+		stats.average_cohort_multiplicity = onset_cohorts == 0 ? 0.0 :
+			static_cast<double>(stats.logical_voices_started) / onset_cohorts;
 	}
 
 	void link_cohort(uint32_t index) noexcept
@@ -519,20 +531,21 @@ struct CohortEngineState
 			cohorts[slot.note_previous].note_next = slot.note_next;
 		if (slot.note_next != invalid_index)
 			cohorts[slot.note_next].note_previous = slot.note_previous;
-		slot.channel_previous = invalid_index;
-		next = invalid_index;
-		slot.note_previous = invalid_index;
-		slot.note_next = invalid_index;
 	}
 
-	void retire_cohort(SynthEngine& owner, uint32_t index, bool logical_ends) noexcept
+	void push_free_slot(uint32_t index) noexcept
+	{
+		steal_info[index].next = first_free;
+		first_free = index;
+	}
+
+	void retire_cohort(uint32_t index) noexcept
 	{
 		auto& slot = cohorts[index];
 		if (!slot.occupied)
 			return;
 
-		if (logical_ends)
-			active_logical -= slot.cohort.phase.multiplicity;
+		active_logical -= slot.cohort.phase.multiplicity;
 		unlink_cohort(index);
 		--active_cohort_count;
 		slot.occupied = false;
@@ -543,8 +556,7 @@ struct CohortEngineState
 		}
 		else
 			slot.cohort = {};
-		free_cohorts.push_back(index);
-		(void)owner;
+		push_free_slot(index);
 	}
 
 	void reserve_parallel_fades(ParallelRenderState& state, size_t samples)
@@ -566,23 +578,16 @@ struct CohortEngineState
 
 	// Capture the release at the instant of the steal so later MIDI controls
 	// can change immediately and the logical slot can be reused.
-	void fade_out_stolen(SynthEngine& owner, uint32_t index)
+	void capture_steal_fade(SynthEngine& owner, RenderCohort& cohort)
 	{
-		auto& cohort = cohorts[index].cohort;
 		if (cohort.birth_frame == owner.stats_.rendered_frames)
-		{
-			retire_cohort(owner, index, true);
 			return;
-		}
 
 		const size_t batch_limit = (std::min)(fade_batch_size, maximum_cohorts);
 		if (steal_fades.back().audio.empty() || (parallel_render && pending_fades.capacity() < batch_limit))
 			reserve_steal_fades(owner);
-		if (!begin_release(owner, cohort, static_cast<float>(steal_fade_seconds), false))
-		{
-			retire_cohort(owner, index, true);
+		if (!begin_release(owner, cohort, static_cast<float>(steal_fade_seconds)))
 			return;
-		}
 
 		auto& fade = steal_fades[cohort.channel];
 		fade.rewind_for_steal();
@@ -601,7 +606,6 @@ struct CohortEngineState
 			render_voice<true>(owner, cohort, fade.audio.data(), frames, increment, amplitude);
 		}
 		fade.remaining = frames;
-		retire_cohort(owner, index, true);
 	}
 
 	void flush_stolen_voices(SynthEngine& owner) noexcept
@@ -651,36 +655,32 @@ struct CohortEngineState
 		}
 	}
 
-	struct StealCandidate
+	uint32_t steal_candidate(SynthEngine& owner, uint8_t request_channel, uint8_t request_note) noexcept
 	{
-		uint32_t index = invalid_index;
-		enum class Scope : uint8_t { Channel, Reserve, Global } scope = Scope::Global;
-	};
-
-	StealCandidate steal_candidate(SynthEngine& owner, uint8_t request_channel,
-		uint8_t request_note) noexcept
-	{
-		using Scope = StealCandidate::Scope;
 		const auto& counts = active_cohorts_by_channel;
 		const size_t reserve = maximum_cohorts / counts.size();
 		uint8_t victim_channel = request_channel;
-		auto scope = Scope::Channel;
+		auto& stats = owner.stats_;
 		if (counts[request_channel] == 0 || counts[request_channel] < reserve)
 		{
 			// Every channel has the same reserve, so the largest count also
 			// has the largest excess. The first tied channel wins.
 			const auto largest = std::max_element(counts.begin(), counts.end());
 			victim_channel = static_cast<uint8_t>(largest - counts.begin());
-			scope = counts[request_channel] < reserve && *largest > reserve
-				? Scope::Reserve : Scope::Global;
+			if (counts[request_channel] < reserve && *largest > reserve)
+				++stats.channel_reserve_steals;
+			else
+				++stats.global_fallback_steals;
 		}
+		else
+			++stats.channel_scoped_steals;
 
+		// A full, nonempty pool always has a donor.
 		const uint32_t head = channel_heads[victim_channel];
 		if (head == invalid_index)
-			return {};
+			return invalid_index;
 		constexpr size_t probe_limit = 32;
-		const size_t probe_count = (std::min)(probe_limit,
-			active_cohorts_by_channel[victim_channel]);
+		const size_t probe_count = (std::min)(probe_limit, counts[victim_channel]);
 		uint32_t index = steal_cursors[victim_channel];
 		if (index == invalid_index || !cohorts[index].occupied ||
 			cohorts[index].cohort.channel != victim_channel)
@@ -739,56 +739,40 @@ struct CohortEngineState
 				}
 			}
 		}
-		owner.stats_.steal_candidate_visits += visits;
-		owner.stats_.maximum_steal_probe = (std::max)(owner.stats_.maximum_steal_probe, visits);
-		++owner.stats_.steal_searches;
-		return {best, scope};
+		stats.steal_candidate_visits += visits;
+		stats.maximum_steal_probe = (std::max)(stats.maximum_steal_probe, visits);
+		++stats.steal_searches;
+		return best;
 	}
 
 	uint32_t acquire_slot(SynthEngine& owner, uint8_t channel, uint8_t note)
 	{
 		if (maximum_cohorts != 0 && active_cohort_count >= maximum_cohorts)
 		{
-			const StealCandidate victim = steal_candidate(owner, channel, note);
-			if (victim.index != invalid_index)
-			{
-				owner.stats_.stolen_voices += cohorts[victim.index].cohort.phase.multiplicity;
-				++owner.stats_.cohort_capacity_steals;
-				switch (victim.scope)
-				{
-				case StealCandidate::Scope::Channel:
-					++owner.stats_.channel_scoped_steals;
-					break;
-				case StealCandidate::Scope::Reserve:
-					++owner.stats_.channel_reserve_steals;
-					break;
-				case StealCandidate::Scope::Global:
-					++owner.stats_.global_fallback_steals;
-					break;
-				}
-				fade_out_stolen(owner, victim.index);
-			}
+			const uint32_t index = steal_candidate(owner, channel, note);
+			if (index == invalid_index)
+				return invalid_index;
+			auto& victim = cohorts[index].cohort;
+			owner.stats_.stolen_voices += victim.phase.multiplicity;
+			++owner.stats_.cohort_capacity_steals;
+			capture_steal_fade(owner, victim);
+			retire_cohort(index);
 		}
-		if (free_cohorts.empty())
+		if (first_free == invalid_index)
 		{
 			if (cohorts.size() >= invalid_index)
 				return invalid_index;
-			// Grow by slab to amortize vector reallocation. New slots are pushed
-			// onto the free list in reverse order so popping from the back yields
-			// ascending indices, preserving the same slot ordering as push_back.
-			static constexpr uint32_t slab_size = 256;
-			const uint32_t base = static_cast<uint32_t>(cohorts.size());
-			const size_t new_size = (std::min)(size_t{base} + slab_size, size_t{invalid_index});
-			cohorts.resize(new_size);
-			steal_info.resize(new_size);
-			for (size_t i = new_size; i-- > base; )
-				free_cohorts.push_back(static_cast<uint32_t>(i));
+			// Hand out fresh slots in ascending order, recycled slots in LIFO order.
+			const auto base = static_cast<uint32_t>(cohorts.size());
+			const auto end = base + (std::min)(uint32_t{256}, invalid_index - base);
+			steal_info.resize(end);
+			cohorts.resize(end);
+			for (auto i = end; i > base; --i)
+				push_free_slot(i - 1);
 		}
-		const uint32_t index = free_cohorts.back();
-		free_cohorts.pop_back();
-		auto& slot = cohorts[index];
-		if (++slot.generation == 0)
-			++slot.generation;
+		const uint32_t index = first_free;
+		first_free = steal_info[index].next;
+		cohorts[index].next_generation();
 		return index;
 	}
 
@@ -829,17 +813,10 @@ struct CohortEngineState
 			cohort.stage = CohortStage::Hold;
 			cohort.env = 1.0f;
 		}
-		else if (cohort.region->decay > 0.0f && cohort.region->sustain < 1.0f)
-		{
-			cohort.stage = CohortStage::Decay;
-			cohort.env = 1.0f;
-			cohort.env_inc = (cohort.region->sustain - 1.0f) /
-				(cohort.region->decay * owner.sample_rate_);
-		}
 		else
 		{
-			cohort.stage = CohortStage::Sustain;
-			cohort.env = cohort.region->sustain;
+			detail::begin_decay_or_sustain(owner.sample_rate_, cohort);
+			cohort.env = cohort.stage == CohortStage::Sustain ? cohort.region->sustain : 1.0f;
 		}
 	}
 
@@ -856,7 +833,6 @@ struct CohortEngineState
 		if (seconds <= 0.0f || (cohort.env <= 0.0f && !attacking))
 			return false;
 		cohort.stage = CohortStage::Release;
-		cohort.release_frame = owner.stats_.rendered_frames;
 		cohort.release_coefficient = owner.release_coefficient(seconds);
 		cohort.release_override = seconds_override >= 0.0f;
 		cohort.finish_attack = attacking;
@@ -870,7 +846,8 @@ struct CohortEngineState
 		PhaseAggregate aggregate;
 		if (owner.phase_settings().mode == PhaseMode::Coherent)
 		{
-			aggregate.add(PhaseVoiceState{}, count);
+			aggregate.multiplicity = count;
+			aggregate.singleton_valid = count == 1;
 			return aggregate;
 		}
 		for (uint64_t offset = 0; offset < count; ++offset)
@@ -899,7 +876,6 @@ struct CohortEngineState
 		auto& cohort = slot.cohort;
 		auto& info = steal_info[index];
 		initialize_voice(owner, cohort);
-		cohort.phase.coherent_count = cohort.phase.multiplicity;
 		cohort.phase.singleton_valid = cohort.phase.multiplicity == 1;
 		if (info.stage == CohortStage::Release)
 			begin_release(owner, cohort, -1.0f, true);
@@ -941,59 +917,53 @@ struct CohortEngineState
 			if (!source.region || source.region->loop_mode == LoopMode::OneShot ||
 				source.stage == CohortStage::Release)
 				continue;
-			if (source_slot->deferred)
+			// A whole coherent release can keep its slot unless a previous split
+			// has a release to join. Re-link it exactly as a fresh allocation.
+			if (count == source.phase.multiplicity && !source.release_target.valid() &&
+				owner.phase_settings().mode == PhaseMode::Coherent)
 			{
-				const uint32_t index = link.index;
-				if (count == source.phase.multiplicity)
+				const bool keep_release = source_slot->deferred
+					? owner.release_seconds(*source.region, source.channel) > 0.0f
+					: begin_release(owner, source, -1.0f, true);
+				if (!keep_release)
 				{
-					// A whole release would retire this slot and immediately pop it
-					// back. Preserve the new handle and list order without building DSP.
-					if (owner.release_seconds(*source.region, source.channel) <= 0.0f)
-					{
-						retire_cohort(owner, index, true);
-						continue;
-					}
-					unlink_cohort(index);
-					if (++source_slot->generation == 0)
-						++source_slot->generation;
-					source.stage = steal_info[index].stage = CohortStage::Release;
-					link_cohort(index);
-					++owner.stats_.cohorts_created;
+					retire_cohort(link.index);
 					continue;
 				}
-				materialize(owner, index);
-			}
-			PhaseAggregate contribution = make_phase_aggregate(owner, *source.region,
-				source.region_id, first_serial, count, source.channel, source.note,
-				batch.onset_identity, false);
-			contribution.inherit_filter_history(source.phase);
-			RenderCohort released = source;
-			released.phase = contribution;
-			released.release_target = {};
-			released.release_target_frame = 0;
-			source.phase.subtract(contribution);
-			steal_info[link.index].invalidate();
-			const bool source_remains = source.phase.multiplicity != 0;
-			const StableHandle cached_release_target = source.release_target;
-			const bool cached_release_same_frame =
-				source.release_target_frame == owner.stats_.rendered_frames;
-			if (!begin_release(owner, released, -1.0f, true))
-			{
-				active_logical -= contribution.multiplicity;
-				if (!source_remains)
-					retire_cohort(owner, link.index, false);
+				unlink_cohort(link.index);
+				source_slot->next_generation();
+				source.stage = CohortStage::Release;
+				steal_info[link.index].stage = CohortStage::Release;
+				link_cohort(link.index);
+				++owner.stats_.cohorts_created;
 				continue;
 			}
+			if (source_slot->deferred)
+				materialize(owner, link.index);
+			const auto target = source.release_target;
+			auto* target_slot = source.release_target_frame == owner.stats_.rendered_frames
+				? resolve(target) : nullptr;
+			RenderCohort released = source;
+			released.release_target = {};
+			released.release_target_frame = 0;
+			released.phase = make_phase_aggregate(owner, *source.region, source.region_id,
+				first_serial, count, source.channel, source.note, batch.onset_identity, false);
+			released.phase.inherit_filter_history(source.phase);
+			source.phase.subtract(released.phase);
+			steal_info[link.index].invalidate();
+			const bool source_remains = source.phase.multiplicity != 0;
 			if (!source_remains)
-				retire_cohort(owner, link.index, false);
+				retire_cohort(link.index);
+			if (!begin_release(owner, released, -1.0f, true))
+			{
+				active_logical -= count;
+				continue;
+			}
 
-			CohortSlot* target_slot = nullptr;
-			if (cached_release_same_frame)
-				target_slot = resolve(cached_release_target);
 			if (target_slot && target_slot->cohort.stage == CohortStage::Release)
 			{
-				target_slot->cohort.phase.add(contribution);
-				steal_info[cached_release_target.index].invalidate();
+				target_slot->cohort.phase.add(released.phase);
+				steal_info[target.index].invalidate();
 				owner.stats_.maximum_cohort_multiplicity = (std::max)(
 					owner.stats_.maximum_cohort_multiplicity,
 					target_slot->cohort.phase.multiplicity);
@@ -1007,14 +977,12 @@ struct CohortEngineState
 				if (index == invalid_index)
 					continue;
 				cohorts[index].cohort = std::move(released);
-				const StableHandle target = activate_slot(owner, index, count, false);
-				if (target.valid() && source_remains)
+				const StableHandle handle = activate_slot(owner, index, count, false);
+				// Acquiring a slot can move the vector or steal the source.
+				if (auto* fresh_source = resolve(link))
 				{
-					if (auto* fresh_source = resolve(link))
-					{
-						fresh_source->cohort.release_target = target;
-						fresh_source->cohort.release_target_frame = owner.stats_.rendered_frames;
-					}
+					fresh_source->cohort.release_target = handle;
+					fresh_source->cohort.release_target_frame = owner.stats_.rendered_frames;
 				}
 			}
 			if (source_remains)
@@ -1066,6 +1034,7 @@ struct CohortEngineState
 		const bool defer_attacks = maximum_cohorts != 0 && !has_one_shot &&
 			owner.phase_settings().mode == PhaseMode::Coherent;
 		auto& candidates = onset_candidates[channel];
+		uint64_t created = 0;
 		for (const RegionMatch& match : regions)
 		{
 			const size_t region_id = match.region_id;
@@ -1085,15 +1054,10 @@ struct CohortEngineState
 					steal_info[candidate->index].invalidate();
 				}
 				active_logical += count;
-				owner.stats_.logical_voices_merged += count;
-				owner.stats_.cohort_merges += count;
 				owner.stats_.maximum_cohort_multiplicity = (std::max)(
 					owner.stats_.maximum_cohort_multiplicity, phase.multiplicity);
 				update_peaks(owner);
 				stack.links.push_back(*candidate);
-				owner.stats_.started_voices += count;
-				owner.stats_.logical_voices_started += count;
-				update_average_multiplicity(owner);
 				continue;
 			}
 			const uint32_t index = acquire_slot(owner, channel, note);
@@ -1128,18 +1092,12 @@ struct CohortEngineState
 			stack.links.push_back(handle);
 			if (candidate)
 				*candidate = handle;
-			owner.stats_.started_voices += count;
-			owner.stats_.logical_voices_started += count;
-			if (count > 1)
-			{
-				owner.stats_.logical_voices_merged += count - 1;
-				owner.stats_.cohort_merges += count - 1;
-			}
-			update_average_multiplicity(owner);
+			++created;
 		}
 		batch.link_count = stack.links.size() - batch.first_link;
 		if (batch.link_count != 0)
 		{
+			record_onsets(owner, batch.link_count * count, created);
 			stack.batches.push_back(batch);
 			stack.search_end = stack.batches.size();
 		}
@@ -1222,6 +1180,28 @@ struct CohortEngineState
 		return {cache.matches.data() + entry.begin, entry.count};
 	}
 
+	void choke(SynthEngine& owner, uint8_t channel, std::span<const RegionMatch> matches)
+	{
+		for (const RegionMatch& match : matches)
+		{
+			const SampleRegion* region = match.region;
+			if (region->exclusive_class == 0)
+				continue;
+			for (uint32_t index = 0; index < cohorts.size(); ++index)
+			{
+				auto& slot = cohorts[index];
+				if (!slot.occupied || slot.cohort.channel != channel || !slot.cohort.region ||
+					slot.cohort.region->exclusive_class != region->exclusive_class ||
+					slot.cohort.stage == CohortStage::Release)
+					continue;
+				if (!begin_release(owner, slot.cohort, 0.005f))
+					retire_cohort(index);
+				else
+					steal_info[index].stage = slot.cohort.stage;
+			}
+		}
+	}
+
 	void note_on_batch(SynthEngine& owner, uint8_t channel, uint8_t note,
 		uint8_t velocity, uint64_t count, bool midi_run = false)
 	{
@@ -1238,32 +1218,16 @@ struct CohortEngineState
 		}
 		// Layered onsets can steal each other, and analytic phase accumulation
 		// depends on addition order. Keep these MIDI messages individual.
-		if (count > 1 && (has_exclusive || has_one_shot || (midi_run &&
-			(matches.size() != 1 || owner.phase_settings().mode != PhaseMode::Coherent))))
+		const bool individual = count > 1 && (has_exclusive || has_one_shot || (midi_run &&
+			(matches.size() != 1 || owner.phase_settings().mode != PhaseMode::Coherent)));
+		const uint64_t batch_size = individual ? 1 : count;
+		for (; count != 0; count -= batch_size)
 		{
-			for (uint64_t index = 0; index < count; ++index)
-				note_on_batch(owner, channel, note, velocity, 1);
-			return;
+			if (has_exclusive)
+				choke(owner, channel, matches);
+			start_batch(owner, channel, note, velocity, batch_size, matches, has_one_shot,
+				midi_run && !individual);
 		}
-		for (const RegionMatch& match : matches)
-		{
-			const SampleRegion* region = match.region;
-			if (region->exclusive_class == 0)
-				continue;
-			for (uint32_t index = 0; index < cohorts.size(); ++index)
-			{
-				auto& slot = cohorts[index];
-				if (!slot.occupied || slot.cohort.channel != channel || !slot.cohort.region ||
-					slot.cohort.region->exclusive_class != region->exclusive_class ||
-					slot.cohort.stage == CohortStage::Release)
-					continue;
-				if (!begin_release(owner, slot.cohort, 0.005f))
-					retire_cohort(owner, index, true);
-				else
-					steal_info[index].stage = slot.cohort.stage;
-			}
-		}
-		start_batch(owner, channel, note, velocity, count, matches, has_one_shot, midi_run);
 	}
 
 	void note_off_batch(SynthEngine& owner, uint8_t channel, uint8_t note, uint64_t count)
@@ -1312,13 +1276,17 @@ struct CohortEngineState
 			recycle_stack(current);
 	}
 
+	std::span<NoteStack*> channel_stacks(uint8_t channel) noexcept
+	{
+		return std::span{note_stacks}.subspan(note_index(channel, 0), 128);
+	}
+
 	void release_sustained(SynthEngine& owner, uint8_t channel)
 	{
 		if (channel >= 16)
 			return;
-		for (uint16_t note = 0; note < 128; ++note)
+		for (auto& current : channel_stacks(channel))
 		{
-			auto& current = note_stacks[note_index(channel, static_cast<uint8_t>(note))];
 			if (!current)
 				continue;
 			auto& stack = *current;
@@ -1345,9 +1313,8 @@ struct CohortEngineState
 	{
 		if (channel >= 16)
 			return;
-		for (uint16_t note = 0; note < 128; ++note)
+		for (auto& current : channel_stacks(channel))
 		{
-			auto& current = note_stacks[note_index(channel, static_cast<uint8_t>(note))];
 			if (!current)
 				continue;
 			auto& stack = *current;
@@ -1372,20 +1339,20 @@ struct CohortEngineState
 		}
 	}
 
-	void all_sound_off(SynthEngine& owner, uint8_t channel)
+	void all_sound_off(uint8_t channel) noexcept
 	{
 		if (channel >= 16)
 			return;
 		while (channel_heads[channel] != invalid_index)
-			retire_cohort(owner, channel_heads[channel], true);
+			retire_cohort(channel_heads[channel]);
 		std::erase_if(pending_fades, [channel](const FadeVoice& voice) {
 			return voice.cohort.channel == channel;
 		});
 		steal_fades[channel].first = 0;
 		std::fill(steal_fades[channel].audio.begin(), steal_fades[channel].audio.end(), 0.0f);
 		steal_fades[channel].remaining = 0;
-		for (uint16_t note = 0; note < 128; ++note)
-			if (auto& stack = note_stacks[note_index(channel, static_cast<uint8_t>(note))])
+		for (auto& stack : channel_stacks(channel))
+			if (stack)
 				recycle_stack(stack);
 		onset_candidates[channel].clear();
 	}
@@ -1514,16 +1481,15 @@ struct CohortEngineState
 	{
 		const detail::ScopedNoDenormals no_denormals;
 		const size_t samples = static_cast<size_t>(state.frames) * 2;
-		// rendering_fades is constant for the entire block; branch once, not per chunk.
-		if (state.rendering_fades)
+		for (;;)
 		{
-			for (;;)
+			const size_t chunk = state.next_chunk.fetch_add(1, std::memory_order_relaxed);
+			if (chunk >= state.chunk_count)
+				return;
+			const uint32_t begin = static_cast<uint32_t>(state.chunk_begin(chunk));
+			const uint32_t end = static_cast<uint32_t>(state.chunk_begin(chunk + 1));
+			if (state.rendering_fades)
 			{
-				const size_t chunk = state.next_chunk.fetch_add(1, std::memory_order_relaxed);
-				if (chunk >= state.chunk_count)
-					return;
-				const uint32_t begin = static_cast<uint32_t>(state.chunk_begin(chunk));
-				const uint32_t end = static_cast<uint32_t>(state.chunk_begin(chunk + 1));
 				for (auto i = begin; i < end; ++i)
 				{
 					auto& voice = pending_fades[i];
@@ -1532,15 +1498,8 @@ struct CohortEngineState
 					render_voice<true>(*state.owner, voice.cohort, audio, state.frames,
 						voice.increment, voice.amplitude);
 				}
+				continue;
 			}
-		}
-		for (;;)
-		{
-			const size_t chunk = state.next_chunk.fetch_add(1, std::memory_order_relaxed);
-			if (chunk >= state.chunk_count)
-				return;
-			const uint32_t begin = static_cast<uint32_t>(state.chunk_begin(chunk));
-			const uint32_t end = static_cast<uint32_t>(state.chunk_begin(chunk + 1));
 			uint32_t first = begin;
 			while (first < end && !cohorts[first].occupied)
 				++first;
@@ -1559,8 +1518,7 @@ struct CohortEngineState
 	}
 
 #if defined(_M_X64) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-	using VectorKernel = uint32_t (*)(SynthEngine&, RenderCohort&, float*, uint32_t,
-		double, bool, float) noexcept;
+	using VectorKernel = detail::VectorKernel;
 
 	// Four output frames per step with the scalar kernel's sequential double
 	// positions, envelope order, and float/double operation order. Stops before
@@ -1581,7 +1539,7 @@ struct CohortEngineState
 		const __m128 gain_r = _mm_set1_ps(cohort.gain_r);
 		const __m128 amp = _mm_set1_ps(amplitude);
 		// Each instantiation uses only its own source weights.
-		[[maybe_unused]] const __m128d count = _mm_set1_pd(static_cast<double>(phase.coherent_count));
+		[[maybe_unused]] const __m128d count = _mm_set1_pd(static_cast<double>(phase.coherent_count()));
 		[[maybe_unused]] const __m128d cosine_l = _mm_set1_pd(phase.cosine_left);
 		[[maybe_unused]] const __m128d sine_l = _mm_set1_pd(phase.sine_left);
 		[[maybe_unused]] const __m128d cosine_r = _mm_set1_pd(phase.cosine_right);
@@ -1755,7 +1713,7 @@ struct CohortEngineState
 		const __m128 scale = _mm_set1_ps(1.0f / 32768.0f);
 		const __m128 gain = _mm_setr_ps(cohort.gain_l, cohort.gain_r, 0.0f, 0.0f);
 		const __m128 amp = _mm_set1_ps(amplitude);
-		const __m128d count = _mm_set1_pd(static_cast<double>(phase.coherent_count));
+		const __m128d count = _mm_set1_pd(static_cast<double>(phase.coherent_count()));
 		[[maybe_unused]] const __m128d cosine = _mm_setr_pd(phase.cosine_left, phase.cosine_right);
 		[[maybe_unused]] const __m128d sine = _mm_setr_pd(phase.sine_left, phase.sine_right);
 		// Lanes: original left, original right, quadrature left, quadrature right.
@@ -1910,7 +1868,7 @@ struct CohortEngineState
 		if (cohort.filter.remaining != 0)
 			return nullptr;
 		if (phase.transformed_count == 0)
-			return phase.coherent_count == 1 ? layout_kernel<VectorSource::Coherent>(region, frames, ramp)
+			return phase.coherent_count() == 1 ? layout_kernel<VectorSource::Coherent>(region, frames, ramp)
 				: layout_kernel<VectorSource::CoherentSum>(region, frames, ramp);
 		if (phase.multiplicity == 1 && phase.singleton_valid)
 		{
@@ -1944,146 +1902,20 @@ struct CohortEngineState
 	void render_range_impl(SynthEngine& owner, float* out, uint32_t frames,
 		uint32_t begin, uint32_t end, RetiredList* retired) noexcept
 	{
-		if constexpr (SingleFrame) frames = 1;
-		for (uint32_t cohort_index = begin; cohort_index < end; ++cohort_index)
+		for (uint32_t index = begin; index < end; ++index)
 		{
-			auto& slot = cohorts[cohort_index];
-			if (!slot.occupied || !slot.cohort.region)
+			auto& slot = cohorts[index];
+			auto& voice = slot.cohort;
+			if (!slot.occupied || !voice.region)
 				continue;
-			auto& cohort = slot.cohort;
-			const SampleRegion& region = *cohort.region;
-			const auto& channel = owner.channels_[cohort.channel];
-			const double increment = cohort.base_inc * channel.pitch_bend_ratio;
-			const float amplitude = channel.volume * channel.expression * owner.master_volume_;
-			const bool looping = region.loop_mode == LoopMode::Forward ||
-				region.loop_mode == LoopMode::PingPong ||
-				(region.loop_mode == LoopMode::Sustain && cohort.stage != CohortStage::Release);
-			const bool valid_loop = looping && region.loop_start < region.loop_end &&
-				region.loop_end <= region.pcm_len && region.loop_end - region.loop_start >= 2;
-			const bool coherent_phase = cohort.phase.transformed_count == 0;
-			const double coherent_count = static_cast<double>(cohort.phase.coherent_count);
-			// Ping-pong playback, protected attacks, and loop/sample boundaries
-			// use the general kernel.
-#if defined(_M_X64) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-			VectorKernel vector_kernel = nullptr;
-			double vector_start = 0.0;
-			if constexpr (Vectorize)
-				vector_kernel = select_vector_kernel(cohort, vector_start, frames);
-#endif
-			for (uint32_t frame = 0; frame < frames && slot.occupied; ++frame)
-			{
-#if defined(_M_X64) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-				if (vector_kernel && frames - frame >= 4 && cohort.pos >= vector_start)
-				{
-					frame += vector_kernel(owner, cohort, out + static_cast<size_t>(frame) * 2,
-						frames - frame, increment, valid_loop, amplitude);
-					if (frame == frames) break;
-				}
-#endif
-				if (cohort.pos < 0.0 || cohort.pos >= region.pcm_len)
-				{
-					if (retired)
-						retired->push_back(cohort_index);
-					else
-						retire_cohort(owner, cohort_index, true);
-					break;
-				}
-				const float envelope = advance_envelope(owner.sample_rate_, cohort);
-				if (cohort.stage == CohortStage::Off)
-				{
-					if (retired)
-						retired->push_back(cohort_index);
-					else
-						retire_cohort(owner, cohort_index, true);
-					break;
-				}
-
-				const uint32_t index0 = static_cast<uint32_t>(cohort.pos);
-				uint32_t index1 = (std::min)(index0 + 1, region.pcm_len - 1);
-				if (valid_loop && cohort.loop_dir_fwd && index1 >= region.loop_end)
-					index1 = region.loop_start;
-				const float fraction = static_cast<float>(cohort.pos - index0);
-				const size_t offset0 = region.pcm_right ? index0 :
-					static_cast<size_t>(index0) * region.channels;
-				const size_t offset1 = region.pcm_right ? index1 :
-					static_cast<size_t>(index1) * region.channels;
-				const float original_l0 = pcm_to_float(region.pcm[offset0]);
-				const float original_l1 = pcm_to_float(region.pcm[offset1]);
-				const float original_r0 = region.channels == 2 ? pcm_to_float(region.pcm_right ?
-					region.pcm_right[index0] : region.pcm[offset0 + 1]) : original_l0;
-				const float original_r1 = region.channels == 2 ? pcm_to_float(region.pcm_right ?
-					region.pcm_right[index1] : region.pcm[offset1 + 1]) : original_l1;
-				float filtered_l;
-				float filtered_r;
-				if (cohort.filter.active())
-				{
-					const auto filtered = cohort.phase.filtered_sample({original_l0, original_r0},
-						{original_l1, original_r1}, index0, index1, fraction, envelope, cohort.filter);
-					filtered_l = filtered[0];
-					filtered_r = filtered[1];
-				}
-				else
-				{
-					const float source_l0 = coherent_phase
-						? static_cast<float>(static_cast<double>(original_l0) * coherent_count)
-						: cohort.phase.sample(original_l0, index0, false);
-					const float source_l1 = coherent_phase
-						? static_cast<float>(static_cast<double>(original_l1) * coherent_count)
-						: cohort.phase.sample(original_l1, index1, false);
-					const float sample_l = source_l0 + (source_l1 - source_l0) * fraction;
-					float sample_r = sample_l;
-					if (region.channels == 2)
-					{
-						const float source_r0 = coherent_phase
-							? static_cast<float>(static_cast<double>(original_r0) * coherent_count)
-							: cohort.phase.sample(original_r0, index0, true);
-						const float source_r1 = coherent_phase
-							? static_cast<float>(static_cast<double>(original_r1) * coherent_count)
-							: cohort.phase.sample(original_r1, index1, true);
-						sample_r = source_r0 + (source_r1 - source_r0) * fraction;
-					}
-					filtered_l = sample_l * envelope;
-					filtered_r = sample_r * envelope;
-				}
-				cohort.filter.advance();
-				if (cohort.gain_ramp.active())
-				{
-					out[static_cast<size_t>(frame) * 2] += filtered_l * cohort.gain_ramp.current[0];
-					out[static_cast<size_t>(frame) * 2 + 1] += filtered_r * cohort.gain_ramp.current[1];
-					cohort.gain_ramp.advance();
-				}
-				else
-				{
-					out[static_cast<size_t>(frame) * 2] += filtered_l * cohort.gain_l * amplitude;
-					out[static_cast<size_t>(frame) * 2 + 1] += filtered_r * cohort.gain_r * amplitude;
-				}
-
-				cohort.pos += cohort.loop_dir_fwd ? increment : -increment;
-				if (valid_loop && (region.loop_mode == LoopMode::Forward ||
-					region.loop_mode == LoopMode::Sustain) && cohort.pos >= region.loop_end)
-				{
-					const double length = region.loop_end - region.loop_start;
-					cohort.pos = region.loop_start + std::fmod(cohort.pos - region.loop_start, length);
-				}
-				else if (valid_loop && region.loop_mode == LoopMode::PingPong)
-				{
-					const double start = region.loop_start;
-					const double span = static_cast<double>(region.loop_end - 1) - start;
-					const double period = span * 2.0;
-					double phase = std::fmod(cohort.pos - start, period);
-					if (phase < 0.0) phase += period;
-					cohort.loop_dir_fwd = phase <= span;
-					cohort.pos = start + (cohort.loop_dir_fwd ? phase : period - phase);
-				}
-				else if (!valid_loop && cohort.pos >= region.pcm_len)
-				{
-					if (retired)
-						retired->push_back(cohort_index);
-					else
-						retire_cohort(owner, cohort_index, true);
-					break;
-				}
-			}
+			const double increment = voice.base_inc * owner.channels_[voice.channel].pitch_bend_ratio;
+			if (render_voice<Vectorize, SingleFrame>(owner, voice, out, frames, increment,
+				owner.channel_amplitude(voice.channel)))
+				continue;
+			if (retired)
+				retired->push_back(index);
+			else
+				retire_cohort(index);
 		}
 	}
 
@@ -2099,7 +1931,7 @@ struct CohortEngineState
 		const bool valid_loop = looping && region.loop_start < region.loop_end &&
 			region.loop_end <= region.pcm_len && region.loop_end - region.loop_start >= 2;
 		const bool coherent_phase = cohort.phase.transformed_count == 0;
-		const double coherent_count = static_cast<double>(cohort.phase.coherent_count);
+		const double coherent_count = static_cast<double>(cohort.phase.coherent_count());
 		// Ping-pong playback, protected attacks, and loop/sample boundaries
 		// use the general kernel.
 #if defined(_M_X64) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
@@ -2217,17 +2049,9 @@ struct CohortEngineState
 			return false;
 		auto& state = *parallel_render;
 		const size_t samples = static_cast<size_t>(frames) * 2;
-		const size_t slot_count = cohorts.size();
-		const size_t chunk_count = state.chunks_for(slot_count, samples);
-		const size_t stride = ParallelRenderState::stride_for(samples);
 		try
 		{
-			if (state.audio.size() < chunk_count * stride)
-				state.audio.resize(chunk_count * stride);
-			if (state.retired.size() < slot_count)
-				state.retired.resize(slot_count);
-			if (state.chunks.size() < chunk_count)
-				state.chunks.resize(chunk_count);
+			state.prepare_buffers(cohorts.size(), samples);
 		}
 		catch (...)
 		{
@@ -2236,25 +2060,21 @@ struct CohortEngineState
 
 		state.owner = &owner;
 		state.frames = frames;
-		state.slot_count = slot_count;
-		state.chunk_count = chunk_count;
-		state.stride = stride;
 		// Short event intervals wake only as many workers as they can keep busy.
 		const size_t participants = static_cast<size_t>((std::min)({
-			uint64_t{state.lanes()}, uint64_t{chunk_count},
+			uint64_t{state.lanes()}, uint64_t{state.chunk_count},
 			(std::max)(uint64_t{2}, work / ParallelRenderState::work_per_participant)}));
 		run_workers(state, participants);
 
 		std::fill(out, out + samples, 0.0f);
-		for (size_t chunk = 0; chunk < chunk_count; ++chunk)
+		for (size_t chunk = 0; chunk < state.chunk_count; ++chunk)
 			if (state.chunks[chunk].mixed)
-				add_mix_buffer(out, state.audio.data() + chunk * stride, samples);
-		for (size_t chunk = 0; chunk < chunk_count; ++chunk)
+				add_mix_buffer(out, state.audio.data() + chunk * state.stride, samples);
+		for (size_t chunk = 0; chunk < state.chunk_count; ++chunk)
 		{
 			const uint32_t* retired = state.retired.data() + state.chunk_begin(chunk);
 			for (uint32_t index = 0; index < state.chunks[chunk].retired; ++index)
-				if (cohorts[retired[index]].occupied)
-					retire_cohort(owner, retired[index], true);
+				retire_cohort(retired[index]);
 		}
 		++owner.stats_.parallel_render_calls;
 		owner.stats_.parallel_rendered_frames += frames;
@@ -2289,7 +2109,7 @@ struct CohortEngineState
 		}
 		cohorts.clear();
 		steal_info.clear();
-		free_cohorts.clear();
+		first_free = invalid_index;
 		channel_heads.fill(invalid_index);
 		steal_cursors.fill(invalid_index);
 		note_heads.fill(invalid_index);
@@ -2332,7 +2152,6 @@ void CohortEngine::reserve_playback(SynthEngine& owner, uint32_t maximum_block_f
 	if (capacity != 0) state.reserve_steal_fades(owner);
 	state.cohorts.reserve(capacity);
 	state.steal_info.reserve(capacity);
-	state.free_cohorts.reserve(capacity);
 	for (auto& stack : state.stack_storage)
 	{
 		stack.batches.reserve(capacity / state.note_stacks.size());
@@ -2342,16 +2161,7 @@ void CohortEngine::reserve_playback(SynthEngine& owner, uint32_t maximum_block_f
 		candidates.reserve(capacity / state.onset_candidates.size());
 	state.matching_regions_scratch.reserve(region_count);
 	if (state.parallel_render)
-	{
-		auto& parallel = *state.parallel_render;
-		const size_t samples = static_cast<size_t>(maximum_block_frames) * 2;
-		const size_t chunk_count = parallel.chunks_for(capacity, samples);
-		const auto mixing_samples = chunk_count * CohortEngineState::ParallelRenderState::stride_for(samples);
-		if (parallel.audio.size() < mixing_samples)
-			parallel.audio.resize(mixing_samples);
-		parallel.retired.resize(capacity);
-		parallel.chunks.resize(chunk_count);
-	}
+		state.parallel_render->prepare_buffers(capacity, size_t{maximum_block_frames} * 2);
 }
 
 size_t CohortEngine::render_threads() const noexcept
@@ -2400,12 +2210,10 @@ void CohortEngine::all_notes_off(SynthEngine& owner, uint8_t channel) noexcept
 	catch (...) {}
 }
 
-void CohortEngine::all_sound_off(SynthEngine& owner, uint8_t channel) noexcept
+void CohortEngine::all_sound_off(SynthEngine&, uint8_t channel) noexcept
 {
-	if (!state_)
-		return;
-	try { state_->all_sound_off(owner, channel); }
-	catch (...) {}
+	if (state_)
+		state_->all_sound_off(channel);
 }
 
 void CohortEngine::update_channel_gains(SynthEngine& owner, uint8_t channel,

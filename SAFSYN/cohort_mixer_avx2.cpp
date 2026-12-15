@@ -73,7 +73,7 @@ struct SourceWeights
 	__m256d count, cosine, sine;
 
 	explicit SourceWeights(const PhaseAggregate& phase, bool right) noexcept
-		: count(_mm256_set1_pd(static_cast<double>(phase.coherent_count))),
+		: count(_mm256_set1_pd(static_cast<double>(phase.coherent_count()))),
 		cosine(_mm256_set1_pd(right ? phase.cosine_right : phase.cosine_left)),
 		sine(_mm256_set1_pd(right ? phase.sine_right : phase.sine_left)) {}
 
