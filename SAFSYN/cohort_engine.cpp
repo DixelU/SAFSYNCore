@@ -184,36 +184,53 @@ struct StealInfo
 	void invalidate() noexcept { level_frame = (std::numeric_limits<uint64_t>::max)(); }
 };
 
-struct LogicalRegionLink
-{
-	StableHandle cohort;
-	size_t region_id = 0;
-};
-
 struct LogicalBatch
 {
-	uint8_t channel = 0;
-	uint8_t note = 0;
-	uint8_t velocity = 0;
 	uint64_t first_serial = 0;
 	uint64_t held = 0;
 	uint64_t sustained = 0;
 	uint64_t onset_identity = 0;
-	// Stack entries only append or leave from the back. Restore this prefix
-	// after releasing a newer batch instead of revisiting its sustained gap.
+	// The next older held batch, skipping notes waiting for pedal-up.
 	size_t previous_search_end = 0;
+	size_t first_link = 0;
+	size_t link_count = 0;
 	bool one_shot_blocking = false;
 	bool one_shot_release_applied = false;
 	bool one_shot_release_pending = false;
 	bool bounded_run = false;
-	std::vector<LogicalRegionLink> links;
 };
 
-struct LogicalSlot
+// A logical onset belongs to exactly one key until its note-off and pedal-up.
+// Store layers in append order too. Only the render slots can be reused while
+// a note still refers to them, so only those links need generation checks.
+struct NoteStack
 {
-	LogicalBatch batch;
-	uint32_t generation = 1;
-	bool occupied = false;
+	NoteStack* next_free = nullptr;
+	std::vector<LogicalBatch> batches;
+	std::vector<StableHandle> links;
+	size_t search_end = 0;
+
+	std::span<const StableHandle> layers(const LogicalBatch& batch) const noexcept
+	{
+		return {links.data() + batch.first_link, batch.link_count};
+	}
+
+	void trim() noexcept
+	{
+		// Only remove a finished suffix. Earlier offsets remain valid across pedal changes.
+		while (!batches.empty() && batches.back().held == 0 && batches.back().sustained == 0)
+		{
+			links.resize(batches.back().first_link);
+			batches.pop_back();
+		}
+	}
+
+	void clear() noexcept
+	{
+		batches.clear();
+		links.clear();
+		search_end = 0;
+	}
 };
 
 // One layer a note plays, with its pitch increment for that key.
@@ -356,13 +373,11 @@ struct CohortEngineState
 	std::vector<CohortSlot> cohorts;
 	std::vector<uint32_t> free_cohorts;
 	std::vector<StealInfo> steal_info;
-	std::vector<LogicalSlot> logical_batches;
-	std::vector<uint32_t> free_logical_batches;
-	std::array<std::vector<StableHandle>, 16 * 128> note_stacks;
-	// Sustained batches remain in note_stacks until pedal-up, but have no held
-	// notes for a later note-off to match. Remember the unsearched prefix so a
-	// burst of note-offs does not repeatedly scan that growing sustained suffix.
-	std::array<size_t, 16 * 128> note_search_ends{};
+	// Reuse storage at key granularity. A burst moving across keys should
+	// not leave a peak-sized allocation behind on every key.
+	std::array<NoteStack, 16 * 128> stack_storage;
+	std::array<NoteStack*, 16 * 128> note_stacks{};
+	NoteStack* free_stacks = nullptr;
 	std::array<std::unordered_map<OnsetKey, StableHandle, OnsetKeyHash>, 16> onset_candidates;
 	uint64_t active_logical = 0;
 	size_t active_cohort_count = 0;
@@ -401,13 +416,33 @@ struct CohortEngineState
 	std::unique_ptr<ParallelRenderState> parallel_render;
 	std::vector<RegionMatch> matching_regions_scratch;
 	RegionMatchCache region_matches;
-	std::vector<LogicalRegionLink> links_scratch;
 
 	CohortEngineState() noexcept
 	{
 		channel_heads.fill(invalid_index);
 		steal_cursors.fill(invalid_index);
 		note_heads.fill(invalid_index);
+		reset_note_stacks();
+	}
+
+	void reset_note_stacks() noexcept
+	{
+		note_stacks.fill(nullptr);
+		free_stacks = nullptr;
+		for (auto& stack : stack_storage)
+		{
+			stack.clear();
+			stack.next_free = free_stacks;
+			free_stacks = &stack;
+		}
+	}
+
+	void recycle_stack(NoteStack*& stack) noexcept
+	{
+		stack->clear();
+		stack->next_free = free_stacks;
+		free_stacks = stack;
+		stack = nullptr;
 	}
 
 	static size_t note_index(uint8_t channel, uint8_t note) noexcept
@@ -420,14 +455,6 @@ struct CohortEngineState
 		if (!handle.valid() || handle.index >= cohorts.size())
 			return nullptr;
 		auto& slot = cohorts[handle.index];
-		return slot.occupied && slot.generation == handle.generation ? &slot : nullptr;
-	}
-
-	LogicalSlot* resolve_logical(StableHandle handle) noexcept
-	{
-		if (!handle.valid() || handle.index >= logical_batches.size())
-			return nullptr;
-		auto& slot = logical_batches[handle.index];
 		return slot.occupied && slot.generation == handle.generation ? &slot : nullptr;
 	}
 
@@ -633,38 +660,19 @@ struct CohortEngineState
 	StealCandidate steal_candidate(SynthEngine& owner, uint8_t request_channel,
 		uint8_t request_note) noexcept
 	{
-		const size_t channel_reserve = maximum_cohorts / active_cohorts_by_channel.size();
+		using Scope = StealCandidate::Scope;
+		const auto& counts = active_cohorts_by_channel;
+		const size_t reserve = maximum_cohorts / counts.size();
 		uint8_t victim_channel = request_channel;
-		auto scope = StealCandidate::Scope::Global;
-		if (active_cohorts_by_channel[request_channel] != 0 &&
-			active_cohorts_by_channel[request_channel] >= channel_reserve)
-			scope = StealCandidate::Scope::Channel;
-		else if (active_cohorts_by_channel[request_channel] < channel_reserve)
+		auto scope = Scope::Channel;
+		if (counts[request_channel] == 0 || counts[request_channel] < reserve)
 		{
-			size_t largest_excess = 0;
-			for (uint8_t channel = 0; channel < active_cohorts_by_channel.size(); ++channel)
-			{
-				const size_t count = active_cohorts_by_channel[channel];
-				const size_t excess = count > channel_reserve ? count - channel_reserve : 0;
-				if (excess > largest_excess)
-				{
-					largest_excess = excess;
-					victim_channel = channel;
-				}
-			}
-			if (largest_excess != 0)
-				scope = StealCandidate::Scope::Reserve;
-		}
-
-		if (scope == StealCandidate::Scope::Global)
-		{
-			size_t largest_count = 0;
-			for (uint8_t channel = 0; channel < active_cohorts_by_channel.size(); ++channel)
-				if (active_cohorts_by_channel[channel] > largest_count)
-				{
-					largest_count = active_cohorts_by_channel[channel];
-					victim_channel = channel;
-				}
+			// Every channel has the same reserve, so the largest count also
+			// has the largest excess. The first tied channel wins.
+			const auto largest = std::max_element(counts.begin(), counts.end());
+			victim_channel = static_cast<uint8_t>(largest - counts.begin());
+			scope = counts[request_channel] < reserve && *largest > reserve
+				? Scope::Reserve : Scope::Global;
 		}
 
 		const uint32_t head = channel_heads[victim_channel];
@@ -716,10 +724,7 @@ struct CohortEngineState
 			}
 		}
 		steal_cursors[victim_channel] = index;
-		owner.stats_.steal_candidate_visits += probe_count;
-		owner.stats_.maximum_steal_probe = (std::max)(owner.stats_.maximum_steal_probe,
-			static_cast<uint32_t>(probe_count));
-
+		uint32_t visits = static_cast<uint32_t>(probe_count);
 		if (best_priority < 2 && victim_channel == request_channel)
 		{
 			for (uint16_t distance = 1; distance < 128; ++distance)
@@ -729,14 +734,13 @@ struct CohortEngineState
 				if (representative != invalid_index)
 				{
 					best = representative;
-					++owner.stats_.steal_candidate_visits;
-					owner.stats_.maximum_steal_probe = (std::max)(
-						owner.stats_.maximum_steal_probe,
-						static_cast<uint32_t>(probe_count + 1));
+					++visits;
 					break;
 				}
 			}
 		}
+		owner.stats_.steal_candidate_visits += visits;
+		owner.stats_.maximum_steal_probe = (std::max)(owner.stats_.maximum_steal_probe, visits);
 		++owner.stats_.steal_searches;
 		return {best, scope};
 	}
@@ -808,54 +812,6 @@ struct CohortEngineState
 			owner.stats_.maximum_cohort_multiplicity, count);
 		update_peaks(owner);
 		return {index, slot.generation};
-	}
-
-	// A retired slot keeps its link storage, so a recycled slot copies the new
-	// links without allocating. Nothing leaves the free list if a copy fails.
-	StableHandle allocate_logical(LogicalBatch batch, const std::vector<LogicalRegionLink>& links)
-	{
-		uint32_t index = invalid_index;
-		if (!free_logical_batches.empty())
-		{
-			index = free_logical_batches.back();
-			auto& slot = logical_batches[index];
-			slot.batch.links.assign(links.begin(), links.end());
-			batch.links = std::move(slot.batch.links);
-			free_logical_batches.pop_back();
-			if (++slot.generation == 0)
-				++slot.generation;
-		}
-		else
-		{
-			if (logical_batches.size() >= invalid_index)
-				return {};
-			static constexpr uint32_t slab_size = 256;
-			const uint32_t base = static_cast<uint32_t>(logical_batches.size());
-			const size_t new_size = (std::min)(size_t{base} + slab_size, size_t{invalid_index});
-			logical_batches.resize(new_size);
-			for (size_t i = new_size; i-- > base; )
-				free_logical_batches.push_back(static_cast<uint32_t>(i));
-			index = free_logical_batches.back();
-			free_logical_batches.pop_back();
-			batch.links = links;
-		}
-		auto& slot = logical_batches[index];
-		slot.batch = std::move(batch);
-		slot.occupied = true;
-		return {index, slot.generation};
-	}
-
-	void retire_logical(StableHandle handle) noexcept
-	{
-		auto* slot = resolve_logical(handle);
-		if (!slot)
-			return;
-		slot->occupied = false;
-		auto storage = std::move(slot->batch.links);
-		storage.clear();
-		slot->batch = {};
-		slot->batch.links = std::move(storage);
-		free_logical_batches.push_back(handle.index);
 	}
 
 	void begin_envelope(SynthEngine& owner, RenderCohort& cohort) noexcept
@@ -959,26 +915,26 @@ struct CohortEngineState
 				materialize(owner, index);
 	}
 
-	void release_range(SynthEngine& owner, LogicalBatch& batch, uint64_t first_serial,
-		uint64_t count)
+	void release_range(SynthEngine& owner, const NoteStack& stack, const LogicalBatch& batch,
+		uint64_t first_serial, uint64_t count)
 	{
 		// Releasing the first of several copies may need a new slot and steal
 		// another voice. Only subsequent copies can join that release directly.
 		if (batch.bounded_run && count > 1)
 		{
-			release_layers(owner, batch, first_serial, 1);
+			release_layers(owner, stack, batch, first_serial, 1);
 			++first_serial;
 			--count;
 		}
-		release_layers(owner, batch, first_serial, count);
+		release_layers(owner, stack, batch, first_serial, count);
 	}
 
-	void release_layers(SynthEngine& owner, LogicalBatch& batch, uint64_t first_serial,
-		uint64_t count)
+	void release_layers(SynthEngine& owner, const NoteStack& stack, const LogicalBatch& batch,
+		uint64_t first_serial, uint64_t count)
 	{
-		for (const auto& link : batch.links)
+		for (const auto link : stack.layers(batch))
 		{
-			auto* source_slot = resolve(link.cohort);
+			auto* source_slot = resolve(link);
 			if (!source_slot)
 				continue;
 			auto& source = source_slot->cohort;
@@ -987,7 +943,7 @@ struct CohortEngineState
 				continue;
 			if (source_slot->deferred)
 			{
-				const uint32_t index = link.cohort.index;
+				const uint32_t index = link.index;
 				if (count == source.phase.multiplicity)
 				{
 					// A whole release would retire this slot and immediately pop it
@@ -1008,14 +964,15 @@ struct CohortEngineState
 				materialize(owner, index);
 			}
 			PhaseAggregate contribution = make_phase_aggregate(owner, *source.region,
-				link.region_id, first_serial, count, batch.channel, batch.note, batch.onset_identity, false);
+				source.region_id, first_serial, count, source.channel, source.note,
+				batch.onset_identity, false);
 			contribution.inherit_filter_history(source.phase);
 			RenderCohort released = source;
 			released.phase = contribution;
 			released.release_target = {};
 			released.release_target_frame = 0;
 			source.phase.subtract(contribution);
-			steal_info[link.cohort.index].invalidate();
+			steal_info[link.index].invalidate();
 			const bool source_remains = source.phase.multiplicity != 0;
 			const StableHandle cached_release_target = source.release_target;
 			const bool cached_release_same_frame =
@@ -1024,11 +981,11 @@ struct CohortEngineState
 			{
 				active_logical -= contribution.multiplicity;
 				if (!source_remains)
-					retire_cohort(owner, link.cohort.index, false);
+					retire_cohort(owner, link.index, false);
 				continue;
 			}
 			if (!source_remains)
-				retire_cohort(owner, link.cohort.index, false);
+				retire_cohort(owner, link.index, false);
 
 			CohortSlot* target_slot = nullptr;
 			if (cached_release_same_frame)
@@ -1053,7 +1010,7 @@ struct CohortEngineState
 				const StableHandle target = activate_slot(owner, index, count, false);
 				if (target.valid() && source_remains)
 				{
-					if (auto* fresh_source = resolve(link.cohort))
+					if (auto* fresh_source = resolve(link))
 					{
 						fresh_source->cohort.release_target = target;
 						fresh_source->cohort.release_target_frame = owner.stats_.rendered_frames;
@@ -1065,34 +1022,24 @@ struct CohortEngineState
 		}
 	}
 
-	void cleanup_stack(std::vector<StableHandle>& stack) noexcept
+	void refresh_one_shot_batch(const NoteStack& stack, LogicalBatch& batch) noexcept
 	{
-		while (!stack.empty() && !resolve_logical(stack.back()))
-			stack.pop_back();
-	}
-
-	void refresh_one_shot_batch(StableHandle handle) noexcept
-	{
-		auto* slot = resolve_logical(handle);
-		if (!slot || !slot->batch.one_shot_blocking)
-			return;
-		auto& batch = slot->batch;
-		for (const auto& link : batch.links)
-			if (auto* cohort = resolve(link.cohort);
-				cohort && cohort->cohort.region &&
-				cohort->cohort.region->loop_mode == LoopMode::OneShot)
-				return;
-		batch.one_shot_blocking = false;
-		if (batch.one_shot_release_applied)
+		bool active = false;
+		for (const auto link : stack.layers(batch))
 		{
-			retire_logical(handle);
-			return;
-		}
-		for (const auto& link : batch.links)
-			if (auto* cohort = resolve(link.cohort);
-				cohort && cohort->cohort.stage != CohortStage::Release)
+			auto* slot = resolve(link);
+			if (!slot || !slot->cohort.region)
+				continue;
+			if (slot->cohort.region->loop_mode == LoopMode::OneShot)
 				return;
-		retire_logical(handle);
+			active = active || slot->cohort.stage != CohortStage::Release;
+		}
+		batch.one_shot_blocking = false;
+		if (batch.one_shot_release_applied || !active)
+		{
+			batch.one_shot_release_pending = false;
+			batch.held = batch.sustained = 0;
+		}
 	}
 
 	void start_batch(SynthEngine& owner, uint8_t channel, uint8_t note,
@@ -1101,58 +1048,49 @@ struct CohortEngineState
 	{
 		const uint64_t first_serial = owner.next_serial_;
 		owner.next_serial_ += count;
+		auto& current = note_stacks[note_index(channel, note)];
+		if (!current)
+		{
+			current = free_stacks;
+			free_stacks = current->next_free;
+		}
+		auto& stack = *current;
 		LogicalBatch batch;
-		batch.channel = channel;
-		batch.note = note;
-		batch.velocity = velocity;
+		batch.first_link = stack.links.size();
+		batch.previous_search_end = stack.search_end;
 		batch.first_serial = first_serial;
 		batch.held = count;
 		batch.onset_identity = owner.midi_tick_.value_or(owner.stats_.rendered_frames);
 		batch.one_shot_blocking = has_one_shot;
 		batch.bounded_run = midi_run && maximum_cohorts != 0;
-		const bool allow_onset_merge = !batch.one_shot_blocking;
 		const bool defer_attacks = maximum_cohorts != 0 && !has_one_shot &&
 			owner.phase_settings().mode == PhaseMode::Coherent;
 		auto& candidates = onset_candidates[channel];
-		// The slot that receives the batch keeps its own link storage.
-		auto& links = links_scratch;
-		links.clear();
-		links.reserve(regions.size());
 		for (const RegionMatch& match : regions)
 		{
 			const size_t region_id = match.region_id;
 			const SampleRegion* region = match.region;
-			const OnsetKey key{region, note, velocity};
-			StableHandle handle;
-			auto candidate = allow_onset_merge ? candidates.try_emplace(key).first : candidates.end();
-			if (candidate != candidates.end())
+			auto* candidate = has_one_shot ? nullptr : &candidates[{region, note, velocity}];
+			auto* existing = candidate ? resolve(*candidate) : nullptr;
+			if (existing && existing->cohort.stage != CohortStage::Release &&
+				existing->cohort.birth_frame == owner.stats_.rendered_frames)
 			{
-				if (auto* candidate_slot = resolve(candidate->second);
-					candidate_slot && candidate_slot->cohort.stage != CohortStage::Release &&
-					candidate_slot->cohort.birth_frame == owner.stats_.rendered_frames)
+				auto& phase = existing->cohort.phase;
+				if (existing->deferred)
+					phase.multiplicity += count;
+				else
 				{
-					auto& phase = candidate_slot->cohort.phase;
-					if (candidate_slot->deferred)
-						phase.multiplicity += count;
-					else
-					{
-						phase.add(make_phase_aggregate(owner, *region, region_id,
-							first_serial, count, channel, note, batch.onset_identity, true));
-						steal_info[candidate->second.index].invalidate();
-					}
-					const auto multiplicity = phase.multiplicity;
-					active_logical += count;
-					handle = candidate->second;
-					owner.stats_.logical_voices_merged += count;
-					owner.stats_.cohort_merges += count;
-					owner.stats_.maximum_cohort_multiplicity = (std::max)(
-						owner.stats_.maximum_cohort_multiplicity, multiplicity);
-					update_peaks(owner);
+					phase.add(make_phase_aggregate(owner, *region, region_id,
+						first_serial, count, channel, note, batch.onset_identity, true));
+					steal_info[candidate->index].invalidate();
 				}
-			}
-			if (handle.valid())
-			{
-				links.push_back({handle, region_id});
+				active_logical += count;
+				owner.stats_.logical_voices_merged += count;
+				owner.stats_.cohort_merges += count;
+				owner.stats_.maximum_cohort_multiplicity = (std::max)(
+					owner.stats_.maximum_cohort_multiplicity, phase.multiplicity);
+				update_peaks(owner);
+				stack.links.push_back(*candidate);
 				owner.stats_.started_voices += count;
 				owner.stats_.logical_voices_started += count;
 				update_average_multiplicity(owner);
@@ -1186,13 +1124,10 @@ struct CohortEngineState
 				cohort.phase = make_phase_aggregate(owner, *region, region_id,
 					first_serial, count, channel, note, batch.onset_identity, true);
 			}
-			handle = activate_slot(owner, index, count, true);
-			if (handle.valid())
-			{
-				links.push_back({handle, region_id});
-				if (candidate != candidates.end())
-					candidate->second = handle;
-			}
+			const auto handle = activate_slot(owner, index, count, true);
+			stack.links.push_back(handle);
+			if (candidate)
+				*candidate = handle;
 			owner.stats_.started_voices += count;
 			owner.stats_.logical_voices_started += count;
 			if (count > 1)
@@ -1202,16 +1137,11 @@ struct CohortEngineState
 			}
 			update_average_multiplicity(owner);
 		}
-		if (!links.empty())
+		batch.link_count = stack.links.size() - batch.first_link;
+		if (batch.link_count != 0)
 		{
-			const size_t index = note_index(channel, note);
-			batch.previous_search_end = (std::min)(note_search_ends[index], note_stacks[index].size());
-			const StableHandle logical = allocate_logical(std::move(batch), links);
-			if (logical.valid())
-			{
-				note_stacks[index].push_back(logical);
-				note_search_ends[index] = note_stacks[index].size();
-			}
+			stack.batches.push_back(batch);
+			stack.search_end = stack.batches.size();
 		}
 	}
 
@@ -1340,41 +1270,20 @@ struct CohortEngineState
 	{
 		if (channel >= 16 || note >= 128 || count == 0)
 			return;
-		const size_t index = note_index(channel, note);
-		auto& stack = note_stacks[index];
-		auto& search_end = note_search_ends[index];
-		while (count != 0)
+		auto& current = note_stacks[note_index(channel, note)];
+		if (!current)
+			return;
+		auto& stack = *current;
+		while (count != 0 && stack.search_end != 0)
 		{
-			cleanup_stack(stack);
-			search_end = (std::min)(search_end, stack.size());
-			StableHandle selected;
-			LogicalSlot* logical = nullptr;
-			while (search_end != 0)
+			auto& batch = stack.batches[stack.search_end - 1];
+			if (batch.one_shot_blocking)
+				refresh_one_shot_batch(stack, batch);
+			if (batch.held == 0)
 			{
-				const StableHandle handle = stack[search_end - 1];
-				auto* candidate = resolve_logical(handle);
-				if (candidate && candidate->batch.one_shot_blocking)
-				{
-					const size_t resume = candidate->batch.previous_search_end;
-					refresh_one_shot_batch(handle);
-					candidate = resolve_logical(handle);
-					if (!candidate)
-					{
-						search_end = resume;
-						continue;
-					}
-				}
-				if (candidate && candidate->batch.held != 0)
-				{
-					selected = handle;
-					logical = candidate;
-					break;
-				}
-				search_end = candidate ? candidate->batch.previous_search_end : search_end - 1;
+				stack.search_end = batch.previous_search_end;
+				continue;
 			}
-			if (!logical)
-				break;
-			auto& batch = logical->batch;
 			if (batch.one_shot_blocking)
 			{
 				if (!batch.one_shot_release_applied)
@@ -1383,7 +1292,7 @@ struct CohortEngineState
 					if (owner.channels_[channel].sustain_pedal)
 						batch.one_shot_release_pending = true;
 					else
-						release_range(owner, batch, batch.first_serial, 1);
+						release_range(owner, stack, batch, batch.first_serial, 1);
 				}
 				break;
 			}
@@ -1393,14 +1302,14 @@ struct CohortEngineState
 			if (owner.channels_[channel].sustain_pedal)
 				batch.sustained += released;
 			else
-				release_range(owner, batch, first_serial, released);
+				release_range(owner, stack, batch, first_serial, released);
 			count -= released;
 			if (batch.held == 0)
-				search_end = batch.previous_search_end;
-			if (batch.held == 0 && batch.sustained == 0)
-				retire_logical(selected);
-			cleanup_stack(stack);
+				stack.search_end = batch.previous_search_end;
 		}
+		stack.trim();
+		if (stack.batches.empty())
+			recycle_stack(current);
 	}
 
 	void release_sustained(SynthEngine& owner, uint8_t channel)
@@ -1409,27 +1318,26 @@ struct CohortEngineState
 			return;
 		for (uint16_t note = 0; note < 128; ++note)
 		{
-			auto& stack = note_stacks[note_index(channel, static_cast<uint8_t>(note))];
-			for (const StableHandle handle : stack)
+			auto& current = note_stacks[note_index(channel, static_cast<uint8_t>(note))];
+			if (!current)
+				continue;
+			auto& stack = *current;
+			for (auto& batch : stack.batches)
 			{
-				auto* slot = resolve_logical(handle);
-				if (!slot)
-					continue;
-				auto& batch = slot->batch;
 				if (batch.one_shot_release_pending)
 				{
-					release_range(owner, batch, batch.first_serial, 1);
+					release_range(owner, stack, batch, batch.first_serial, 1);
 					batch.one_shot_release_pending = false;
 				}
 				if (batch.sustained == 0)
 					continue;
 				const uint64_t first_serial = batch.first_serial + batch.held;
-				release_range(owner, batch, first_serial, batch.sustained);
+				release_range(owner, stack, batch, first_serial, batch.sustained);
 				batch.sustained = 0;
-				if (batch.held == 0)
-					retire_logical(handle);
 			}
-			cleanup_stack(stack);
+			stack.trim();
+			if (stack.batches.empty())
+				recycle_stack(current);
 		}
 	}
 
@@ -1439,13 +1347,12 @@ struct CohortEngineState
 			return;
 		for (uint16_t note = 0; note < 128; ++note)
 		{
-			auto& stack = note_stacks[note_index(channel, static_cast<uint8_t>(note))];
-			for (const StableHandle handle : stack)
+			auto& current = note_stacks[note_index(channel, static_cast<uint8_t>(note))];
+			if (!current)
+				continue;
+			auto& stack = *current;
+			for (auto& batch : stack.batches)
 			{
-				auto* slot = resolve_logical(handle);
-				if (!slot)
-					continue;
-				auto& batch = slot->batch;
 				if (owner.channels_[channel].sustain_pedal)
 				{
 					batch.sustained += batch.held;
@@ -1455,15 +1362,13 @@ struct CohortEngineState
 				{
 					const uint64_t count = batch.held + batch.sustained;
 					if (count != 0)
-						release_range(owner, batch, batch.first_serial, count);
-					batch.held = 0;
-					batch.sustained = 0;
-					retire_logical(handle);
+						release_range(owner, stack, batch, batch.first_serial, count);
 				}
 			}
-			if (!owner.channels_[channel].sustain_pedal)
-				stack.clear();
-			note_search_ends[note_index(channel, static_cast<uint8_t>(note))] = 0;
+			if (owner.channels_[channel].sustain_pedal)
+				stack.search_end = 0;
+			else
+				recycle_stack(current);
 		}
 	}
 
@@ -1479,16 +1384,9 @@ struct CohortEngineState
 		steal_fades[channel].first = 0;
 		std::fill(steal_fades[channel].audio.begin(), steal_fades[channel].audio.end(), 0.0f);
 		steal_fades[channel].remaining = 0;
-		for (uint32_t index = 0; index < logical_batches.size(); ++index)
-			if (logical_batches[index].occupied &&
-				logical_batches[index].batch.channel == channel)
-				retire_logical({index, logical_batches[index].generation});
 		for (uint16_t note = 0; note < 128; ++note)
-		{
-			const size_t index = note_index(channel, static_cast<uint8_t>(note));
-			note_stacks[index].clear();
-			note_search_ends[index] = 0;
-		}
+			if (auto& stack = note_stacks[note_index(channel, static_cast<uint8_t>(note))])
+				recycle_stack(stack);
 		onset_candidates[channel].clear();
 	}
 
@@ -2395,11 +2293,7 @@ struct CohortEngineState
 		channel_heads.fill(invalid_index);
 		steal_cursors.fill(invalid_index);
 		note_heads.fill(invalid_index);
-		logical_batches.clear();
-		free_logical_batches.clear();
-		for (auto& stack : note_stacks)
-			stack.clear();
-		note_search_ends.fill(0);
+		reset_note_stacks();
 		for (auto& candidates : onset_candidates) candidates.clear();
 		region_matches.clear();
 		active_logical = 0;
@@ -2439,8 +2333,11 @@ void CohortEngine::reserve_playback(SynthEngine& owner, uint32_t maximum_block_f
 	state.cohorts.reserve(capacity);
 	state.steal_info.reserve(capacity);
 	state.free_cohorts.reserve(capacity);
-	state.logical_batches.reserve(capacity);
-	state.free_logical_batches.reserve(capacity);
+	for (auto& stack : state.stack_storage)
+	{
+		stack.batches.reserve(capacity / state.note_stacks.size());
+		stack.links.reserve(capacity / state.note_stacks.size());
+	}
 	for (auto& candidates : state.onset_candidates)
 		candidates.reserve(capacity / state.onset_candidates.size());
 	state.matching_regions_scratch.reserve(region_count);

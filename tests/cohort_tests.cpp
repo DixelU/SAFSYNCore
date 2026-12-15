@@ -307,8 +307,7 @@ void test_sustained_note_off_matching()
 		both([](auto& engine) { engine.control_change(0, 64, 0); });
 		compare(80); // pedal-up prunes the released suffix
 		both([](auto& engine) {
-			// Recycle retired logical slots into another key, then release the
-			// older still-held note below those stale same-key handles.
+			// A burst on another key must leave the older held notes intact.
 			for (unsigned i = 0; i < 40; ++i) engine.note_on(0, 67, 77);
 			engine.note_off_batch(0, 60, 24);
 			engine.note_off_batch(0, 67, 40);
@@ -344,6 +343,40 @@ void test_sustained_note_off_matching()
 // A note-off during the attack lets the attack finish before the release, as
 // BASSMIDI does. Live dispatch can deliver a short note's on and off on the
 // same frame, and such a note must still sound.
+void test_note_stack_reuse()
+{
+	auto bank = make_bank(48000, false, 0.0f, 0.0f);
+	auto layer = bank.regions.front();
+	layer.lo_vel = 100;
+	bank.regions.push_back(layer);
+	safsyn::SynthEngine engine(48000, 1);
+	engine.set_voice_model(safsyn::VoiceModel::Cohorts, 0);
+	engine.set_soundfont(&bank);
+
+	// Fill every channel/key pair, then reuse those stacks on different keys.
+	for (int pass = 0; pass < 2; ++pass)
+	{
+		for (uint8_t channel = 0; channel < 16; ++channel)
+			for (uint8_t note = 0; note < 128; ++note)
+			{
+				engine.note_on(channel, note, 90);
+				engine.note_on(channel, note, 110);
+			}
+		check(engine.active_voice_count() == 16 * 128 * 3, "all keys retain both onsets");
+		for (uint8_t channel = 0; channel < 16; ++channel)
+		{
+			engine.control_change(channel, 64, 127);
+			for (uint8_t note = 0; note < 128; ++note)
+				engine.note_off(channel, note);
+			engine.control_change(channel, 64, 0);
+		}
+		check(engine.active_voice_count() == 16 * 128, "pedal-up releases both layers of the newer onset");
+		for (uint8_t channel = 0; channel < 16; ++channel)
+			engine.control_change(channel, 123, 0);
+		check(engine.active_voice_count() == 0, "all notes off drains every stack");
+	}
+}
+
 void test_note_off_during_attack()
 {
 	auto bank = make_bank(4000, false, 0.01f, 0.02f);
@@ -1433,6 +1466,7 @@ int main()
 	test_singleton_bit_exact_modes();
 	test_lifecycle_split_and_controls();
 	test_sustained_note_off_matching();
+	test_note_stack_reuse();
 	test_note_off_during_attack();
 	test_controller_contract_equivalence();
 	test_filtered_phase_splits();
