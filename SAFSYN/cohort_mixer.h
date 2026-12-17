@@ -312,4 +312,10 @@ enum class VectorSource : uint8_t { Coherent, CoherentSum, AnalyticSingle, Analy
 using VectorKernel = uint32_t (*)(SynthEngine&, RenderCohort&, float*, uint32_t,
 	double, bool, float) noexcept;
 VectorKernel avx2_kernel(VectorSource source, const SampleRegion& region) noexcept;
+// Two filtered planar-stereo cohorts in one AVX2 pass; each lane keeps the
+// scalar filtered-kernel operation order for its own cohort.
+uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohort& second,
+	float* out, uint32_t frames, double first_increment, bool first_valid_loop,
+	float first_amplitude, double second_increment, bool second_valid_loop,
+	float second_amplitude, bool analytic) noexcept;
 } // namespace safsyn::detail

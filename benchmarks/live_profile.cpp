@@ -81,6 +81,7 @@ struct Options
 	bool single_event = false;
 	bool live = false;
 	bool shed = false;
+	bool parallel_dispatch = false;
 	uint32_t grid = safsyn::PlaybackOptions{}.live_event_grid_frames;
 };
 
@@ -99,7 +100,7 @@ int usage()
 	std::cerr << "usage: safsyn-live-profile <bank.sf2|.sfz> <file.mid> [--threads 1,4,16]\n"
 		"       [--cohorts 4096] [--analytic] [--rate 48000] [--block 256]\n"
 		"       [--start seconds] [--duration seconds] [--timeline] [--checksum]\n"
-		"       [--all-events] [--single-event]   (offline profiling only)\n"
+		"       [--all-events] [--single-event] [--parallel-dispatch]   (offline profiling only)\n"
 		"       [--live [--buffer 4096] [--shed] [--grid 1]]   (--threads 0 selects the automatic count)\n";
 	return 2;
 }
@@ -119,6 +120,7 @@ int profile_blocks(const Options& options, const safsyn::Soundfont& bank,
 	engine.set_voice_model(safsyn::VoiceModel::Cohorts, options.maximum_cohorts);
 	engine.set_render_threads(*std::max_element(options.threads.begin(), options.threads.end()));
 	engine.set_soundfont(&bank);
+	engine.set_parallel_dispatch(options.parallel_dispatch);
 	// Coherent (direct sampling) is the default phase mode; configure it like the
 	// real playback path does before preparing playback.
 	safsyn::PhaseSettings phase;
@@ -191,6 +193,7 @@ int profile_blocks(const Options& options, const safsyn::Soundfont& bank,
 			const size_t block_events = queued.size();
 
 			const auto dispatch_started = Clock::now();
+			engine.begin_dispatch_batch();
 			size_t count = 0;
 			std::optional<uint64_t> batch_tick;
 			auto dispatch = [&] {
@@ -208,6 +211,7 @@ int profile_blocks(const Options& options, const safsyn::Soundfont& bank,
 				if (count == batch.size() || options.single_event) dispatch();
 			}
 			dispatch();
+			engine.finish_dispatch_batch();
 			const double dispatch_time = seconds_since(dispatch_started);
 			totals.peak_cohorts = (std::max)(totals.peak_cohorts, engine.active_cohort_count());
 
@@ -423,6 +427,7 @@ int main(int argc, char** argv)
 		else if (name == "--single-event") options.single_event = true;
 		else if (name == "--live") options.live = true;
 		else if (name == "--shed") options.shed = true;
+		else if (name == "--parallel-dispatch") options.parallel_dispatch = true;
 		else if (name == "--grid") options.grid = static_cast<uint32_t>(std::stoul(value()));
 		else return usage();
 	}

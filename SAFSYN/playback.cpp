@@ -136,6 +136,8 @@ struct BufferedSynth::Impl
 			SynthEngine engine(options.sample_rate, 1);
 			engine.set_voice_model(VoiceModel::Cohorts, options.maximum_cohorts);
 			engine.set_render_threads(options.render_threads);
+			if (engine.render_threads() > 1)
+				engine.set_parallel_dispatch(true);
 			engine.set_soundfont(bank.get());
 			engine.set_phase_settings(options.phase);
 			defaults(engine);
@@ -152,6 +154,8 @@ struct BufferedSynth::Impl
 				publish(current);
 			};
 			if (!engine.prepare_playback(options.block_frames, prepare)) stopping.store(true);
+			if (!stopping.load())
+				engine.begin_dispatch_batch();
 			current.preparation_ms = std::chrono::duration<double, std::milli>(
 				std::chrono::steady_clock::now() - preparation_started).count();
 			current.preparing = false;
@@ -458,6 +462,7 @@ struct BufferedSynth::Impl
 					if (!output.empty()) push_audio(output.data(), static_cast<uint32_t>(output.size() / 2));
 					break;
 				}
+				engine.finish_dispatch_batch();
 			}
 		}
 		catch (const std::exception& e) { current.error = e.what(); }

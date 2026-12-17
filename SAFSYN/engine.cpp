@@ -100,6 +100,7 @@ auto SynthEngine::has_active_audio() const noexcept -> bool
 
 void SynthEngine::set_soundfont(const Soundfont* soundfont) noexcept
 {
+	flush_pending_dispatch();
 	silence_all();
 	phase_processor_.clear();
 	soundfont_ = soundfont;
@@ -122,12 +123,14 @@ const std::vector<size_t>* SynthEngine::region_candidates(uint16_t bank, uint8_t
 
 void SynthEngine::set_phase_settings(const PhaseSettings& settings) noexcept
 {
+	flush_pending_dispatch();
 	silence_all();
 	phase_processor_.configure(settings);
 }
 
 bool SynthEngine::prepare_playback(uint32_t maximum_block_frames, const PhasePreparationOptions& options)
 {
+	flush_pending_dispatch();
 	if (options.stop.stop_requested()) return false;
 	if (!soundfont_) return true;
 	const auto& regions = all_regions_mode_ && !soundfont_->stress_regions.empty() ?
@@ -140,6 +143,7 @@ bool SynthEngine::prepare_playback(uint32_t maximum_block_frames, const PhasePre
 
 void SynthEngine::set_voice_model(VoiceModel model, size_t maximum_cohorts) noexcept
 {
+	flush_pending_dispatch();
 	silence_all();
 	voice_model_ = model;
 	maximum_cohorts_ = maximum_cohorts;
@@ -149,6 +153,7 @@ void SynthEngine::set_voice_model(VoiceModel model, size_t maximum_cohorts) noex
 
 void SynthEngine::reset() noexcept
 {
+	flush_pending_dispatch();
 	silence_all();
 	for (auto& channel : channels_)
 		channel = ChannelState{};
@@ -261,6 +266,21 @@ double SynthEngine::compute_base_increment(const SampleRegion& region,
 		(static_cast<double>(region.sample_rate) / sample_rate_);
 }
 
+void SynthEngine::prepare_region_gains(const SampleRegion& region, uint8_t channel,
+	float& cosine, float& sine) const noexcept
+{
+	const float combined_pan = std::clamp(region.pan + channels_[channel].pan,
+		-1.0f, 1.0f);
+	const double angle = (static_cast<double>(combined_pan) + 1.0) * pi * 0.25;
+	cosine = static_cast<float>(std::cos(angle));
+	sine = static_cast<float>(std::sin(angle));
+}
+
+float SynthEngine::velocity_amplitude(uint8_t velocity) const noexcept
+{
+	return velocity_amplitudes()[velocity];
+}
+
 void SynthEngine::compute_gains(const SampleRegion& region, uint8_t channel,
 	uint8_t velocity, float& left, float& right) const noexcept
 {
@@ -275,15 +295,14 @@ void SynthEngine::compute_gains(const SampleRegion& region, uint8_t channel,
 		return;
 	}
 
-	const float combined_pan = std::clamp(region.pan + channels_[channel].pan,
-		-1.0f, 1.0f);
-	const double angle = (static_cast<double>(combined_pan) + 1.0) * pi * 0.25;
+	float cosine, sine;
+	prepare_region_gains(region, channel, cosine, sine);
 	// A stereo region already supplies distinct left/right signals. Compensate
 	// the mono pan law's -3 dB center so linked samples retain their native level.
 	const float stereo_gain = region.channels == 2 ? 1.4142135623730951f : 1.0f;
 	const float base_gain = region.attenuation * velocity_amplitudes()[velocity] * stereo_gain;
-	left = base_gain * static_cast<float>(std::cos(angle));
-	right = base_gain * static_cast<float>(std::sin(angle));
+	left = base_gain * cosine;
+	right = base_gain * sine;
 	try { channel_cache.emplace(key, std::array<float, 2>{left, right}); }
 	catch (...) {}
 }
@@ -358,15 +377,9 @@ float SynthEngine::release_coefficient(float seconds) const noexcept
 	return std::pow(10.0f, -5.0f / frames);
 }
 
-detail::FilterCoefficients SynthEngine::filter_coefficients(const SampleRegion& region,
+detail::FilterCoefficients SynthEngine::prepare_region_filter(const SampleRegion& region,
 	uint8_t channel) const noexcept
 {
-	const uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&region));
-	auto& channel_cache = filter_cache_[channel];
-	auto found = channel_cache.find(key);
-	if (found != channel_cache.end())
-		return found->second;
-
 	const auto& cc = channels_[channel].controllers;
 	const float cents = region.filter_cutoff_cents + (static_cast<int>(cc[74]) - 64) * 75.0f;
 	const float frequency = 8.176f * std::exp2(cents / 1200.0f);
@@ -381,8 +394,20 @@ detail::FilterCoefficients SynthEngine::filter_coefficients(const SampleRegion& 
 	const float alpha = std::sin(angle) / (2.0f * q);
 	const float divisor = 1.0f + alpha;
 	const float b0 = gain * (1.0f - cosine) * 0.5f / divisor;
-	detail::FilterCoefficients result{b0, 2.0f * b0, -2.0f * cosine / divisor,
+	return detail::FilterCoefficients{b0, 2.0f * b0, -2.0f * cosine / divisor,
 		(1.0f - alpha) / divisor, true};
+}
+
+detail::FilterCoefficients SynthEngine::filter_coefficients(const SampleRegion& region,
+	uint8_t channel) const noexcept
+{
+	const uint64_t key = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&region));
+	auto& channel_cache = filter_cache_[channel];
+	auto found = channel_cache.find(key);
+	if (found != channel_cache.end())
+		return found->second;
+
+	const detail::FilterCoefficients result = prepare_region_filter(region, channel);
 	try { channel_cache.emplace(key, result); }
 	catch (...) {}
 	return result;
@@ -491,6 +516,7 @@ float SynthEngine::advance_envelope(Voice& voice) noexcept
 
 void SynthEngine::note_on(uint8_t channel, uint8_t note, uint8_t velocity) noexcept
 {
+	flush_pending_dispatch();
 	if (voice_model_ == VoiceModel::Cohorts)
 	{
 		if (velocity == 0)
@@ -557,6 +583,7 @@ void SynthEngine::note_on(uint8_t channel, uint8_t note, uint8_t velocity) noexc
 void SynthEngine::note_on_batch(uint8_t channel, uint8_t note, uint8_t velocity,
 	uint64_t count) noexcept
 {
+	flush_pending_dispatch();
 	if (count == 0)
 		return;
 	if (voice_model_ == VoiceModel::Cohorts)
@@ -573,6 +600,7 @@ void SynthEngine::note_on_batch(uint8_t channel, uint8_t note, uint8_t velocity,
 
 void SynthEngine::note_off(uint8_t channel, uint8_t note) noexcept
 {
+	flush_pending_dispatch();
 	if (voice_model_ == VoiceModel::Cohorts)
 	{
 		if (cohort_engine_)
@@ -605,6 +633,7 @@ void SynthEngine::note_off(uint8_t channel, uint8_t note) noexcept
 
 void SynthEngine::note_off_batch(uint8_t channel, uint8_t note, uint64_t count) noexcept
 {
+	flush_pending_dispatch();
 	if (count == 0)
 		return;
 	if (voice_model_ == VoiceModel::Cohorts)
@@ -648,6 +677,7 @@ void SynthEngine::update_channel_voice_gains(uint8_t channel, float previous_amp
 
 void SynthEngine::set_render_threads(size_t threads) noexcept
 {
+	flush_pending_dispatch();
 	if (cohort_engine_)
 		cohort_engine_->set_render_threads(threads);
 }
@@ -655,6 +685,18 @@ void SynthEngine::set_render_threads(size_t threads) noexcept
 size_t SynthEngine::render_threads() const noexcept
 {
 	return cohort_engine_ ? cohort_engine_->render_threads() : 1;
+}
+
+void SynthEngine::set_parallel_dispatch(bool enabled) noexcept
+{
+	flush_pending_dispatch();
+	if (cohort_engine_)
+		cohort_engine_->set_parallel_dispatch(enabled);
+}
+
+bool SynthEngine::parallel_dispatch() const noexcept
+{
+	return cohort_engine_ && cohort_engine_->parallel_dispatch();
 }
 
 void SynthEngine::update_channel_pitch_bend(uint8_t channel) noexcept
@@ -704,6 +746,7 @@ void SynthEngine::all_sound_off(uint8_t channel) noexcept
 
 void SynthEngine::control_change(uint8_t channel, uint8_t controller, uint8_t value) noexcept
 {
+	flush_pending_dispatch();
 	if (channel >= 16 || controller >= 128)
 		return;
 	value = (std::min)(value, uint8_t{127});
@@ -844,6 +887,7 @@ uint8_t SynthEngine::controller_value(uint8_t channel, uint8_t controller) const
 
 void SynthEngine::set_master_volume(uint16_t value14) noexcept
 {
+	flush_pending_dispatch();
 	value14 = (std::min)(value14, uint16_t{16383});
 	std::array<float, 16> previous_amplitudes{};
 	for (uint8_t channel = 0; channel < 16; ++channel)
@@ -858,6 +902,7 @@ void SynthEngine::set_master_volume(uint16_t value14) noexcept
 
 void SynthEngine::program_change(uint8_t channel, uint8_t program) noexcept
 {
+	flush_pending_dispatch();
 	if (channel < 16)
 	{
 		if (voice_model_ == VoiceModel::Cohorts && cohort_engine_)
@@ -868,6 +913,7 @@ void SynthEngine::program_change(uint8_t channel, uint8_t program) noexcept
 
 void SynthEngine::set_pitch_bend(uint8_t channel, uint16_t value14) noexcept
 {
+	flush_pending_dispatch();
 	if (channel >= 16)
 		return;
 	if (voice_model_ == VoiceModel::Cohorts && cohort_engine_)
@@ -886,8 +932,27 @@ float SynthEngine::pitch_bend_range_semitones(uint8_t channel) const noexcept
 	return channel < 16 ? channels_[channel].pitch_bend_range_semitones : 2.0f;
 }
 
+void SynthEngine::flush_pending_dispatch() noexcept
+{
+	if (cohort_engine_)
+		cohort_engine_->flush_note_dispatch(*this);
+}
+
+void SynthEngine::begin_dispatch_batch() noexcept
+{
+	flush_pending_dispatch();
+	batch_dispatch_ = true;
+}
+
+void SynthEngine::finish_dispatch_batch() noexcept
+{
+	flush_pending_dispatch();
+	batch_dispatch_ = false;
+}
+
 void SynthEngine::consume_short_message(uint32_t message) noexcept
 {
+	flush_pending_dispatch();
 	const uint8_t status = static_cast<uint8_t>(message & 0xff);
 	const uint8_t data1 = static_cast<uint8_t>((message >> 8) & 0x7f);
 	const uint8_t data2 = static_cast<uint8_t>((message >> 16) & 0x7f);
@@ -925,8 +990,9 @@ void SynthEngine::consume_short_messages(
 		return;
 
 	midi_tick_ = tick;
-	// Only consecutive identical events can form a run. Even a different key
-	// or channel can affect which voice is stolen at the next onset.
+	const uint64_t onset_identity = tick.value_or(stats_.rendered_frames);
+	// Only consecutive identical events can form a run. Different keys still
+	// share a dispatch batch, while controller events are ordered barriers.
 	for (size_t i = 0; i < count;)
 	{
 		const size_t start = i;
@@ -935,20 +1001,18 @@ void SynthEngine::consume_short_messages(
 		if (voice_model_ != VoiceModel::Cohorts || !cohort_engine_ ||
 			(command != 0x80 && command != 0x90))
 		{
+			flush_pending_dispatch();
 			consume_short_message(message);
 			continue;
 		}
 
-		const uint8_t channel = message & 0x0f;
-		const uint8_t note = (message >> 8) & 0x7f;
-		const uint8_t velocity = (message >> 16) & 0x7f;
 		while (i < count && messages[i] == message)
 			++i;
-		if (command == 0x90 && velocity != 0)
-			cohort_engine_->note_on_batch(*this, channel, note, velocity, i - start, i - start > 1);
-		else
-			cohort_engine_->note_off_batch(*this, channel, note, i - start);
+		cohort_engine_->enqueue_note_run(*this,
+			{message, static_cast<uint32_t>(i - start), onset_identity});
 	}
+	if (!batch_dispatch_)
+		flush_pending_dispatch();
 	midi_tick_.reset();
 }
 
@@ -957,6 +1021,7 @@ void SynthEngine::render_audio(float* out, uint32_t frames) noexcept
 	if (!out || frames == 0)
 		return;
 	const detail::ScopedNoDenormals no_denormals;
+	flush_pending_dispatch();
 	if (voice_model_ == VoiceModel::Cohorts)
 	{
 		if (cohort_engine_)

@@ -655,9 +655,9 @@ struct PhaseProcessor::Impl
 		double original_energy_right = 0.0;
 		double quadrature_energy_right = 0.0;
 		double cross_energy_right = 0.0;
-		std::vector<bool> analytic_variants_seen;
+		std::array<std::atomic<uint8_t>, 64> analytic_variants_seen{};
 		// A pool variant's angle and scales depend only on this sample, so they
-		// are computed on first use and valid wherever the variant has been seen.
+		// are computed once and valid wherever the variant has been seen.
 		struct Rotation
 		{
 			float cosine = 1.0f;
@@ -666,12 +666,19 @@ struct PhaseProcessor::Impl
 			float scale_right = 1.0f;
 		};
 		std::vector<Rotation> rotations;
+		bool rotations_ready = false;
+		uint32_t attack_hold_frames = 0;
+		uint32_t attack_fade_frames = 0;
 
 		bool prepared() const noexcept { return !quadrature_left.empty(); }
 	};
 
 	PhaseSettings settings;
 	PhaseCacheStats statistics;
+	std::mutex entry_mutex;
+	std::atomic<uint64_t> assignment_count{0};
+	std::atomic<uint64_t> cached_variant_count{0};
+	std::atomic<size_t> prepared_region_span{0};
 	std::unordered_map<SampleKey, std::unique_ptr<Entry>, SampleKeyHash> entries;
 	// Last entry resolved for each region index; notes then skip hashing the key.
 	static constexpr uint64_t maximum_indexed_regions = uint64_t{1} << 20;
@@ -682,6 +689,9 @@ struct PhaseProcessor::Impl
 		region_entries.clear();
 		entries.clear();
 		statistics = {};
+		assignment_count.store(0, std::memory_order_relaxed);
+		cached_variant_count.store(0, std::memory_order_relaxed);
+		prepared_region_span.store(0, std::memory_order_relaxed);
 	}
 
 	bool analytic() const noexcept
@@ -718,8 +728,13 @@ struct PhaseProcessor::Impl
 		{
 			auto entry = std::make_unique<Entry>();
 			entry->key = key;
-			entry->analytic_variants_seen.resize(settings.pool_size, false);
 			entry->rotations.resize(settings.pool_size);
+			for (auto& seen : entry->analytic_variants_seen) seen.store(0, std::memory_order_relaxed);
+			entry->attack_hold_frames = static_cast<uint32_t>(std::clamp<int64_t>(std::llround(
+				settings.preserve_attack_ms * 0.001 * key.sample_rate), 0, key.length));
+			if (entry->attack_hold_frames < key.length && settings.preserve_attack_ms > 0.0f)
+				entry->attack_fade_frames = (std::min)(key.length - entry->attack_hold_frames,
+					static_cast<uint32_t>(std::llround(key.sample_rate * 0.010)));
 			result = entry.get();
 			entries.emplace(key, std::move(entry));
 			++statistics.cached_samples;
@@ -733,6 +748,19 @@ struct PhaseProcessor::Impl
 		return *result;
 	}
 
+	void compute_rotation(const Entry& entry, uint64_t angle_hash, Entry::Rotation& rotation) const noexcept
+	{
+		const double angle = (unit_from_hash(splitmix64(angle_hash)) * 2.0 - 1.0) *
+			pi * settings.strength;
+		rotation.cosine = static_cast<float>(std::cos(angle));
+		rotation.sine = static_cast<float>(std::sin(angle));
+		rotation.scale_left = analytic_scale(rotation.cosine, rotation.sine,
+			entry.original_energy_left, entry.quadrature_energy_left, entry.cross_energy_left);
+		rotation.scale_right = entry.key.channels == 2 ? analytic_scale(rotation.cosine,
+			rotation.sine, entry.original_energy_right, entry.quadrature_energy_right,
+			entry.cross_energy_right) : rotation.scale_left;
+	}
+
 	void publish(Entry& entry, SampleQuadrature&& quadrature) noexcept
 	{
 		entry.quadrature_left = std::move(quadrature.left.quadrature);
@@ -743,6 +771,13 @@ struct PhaseProcessor::Impl
 		entry.original_energy_right = quadrature.right.original_energy;
 		entry.quadrature_energy_right = quadrature.right.quadrature_energy;
 		entry.cross_energy_right = quadrature.right.cross_energy;
+		if (!settings.continuous && !entry.rotations.empty())
+		{
+			for (size_t variant = 0; variant < entry.rotations.size(); ++variant)
+				compute_rotation(entry, hash_combine(hash_combine(settings.seed,
+					static_cast<uint64_t>(variant)), 0x414e474c45ULL), entry.rotations[variant]);
+			entry.rotations_ready = true;
+		}
 		statistics.cache_bytes += entry.quadrature_left.size() * sizeof(float) +
 			entry.quadrature_right.size() * sizeof(float);
 		++statistics.analytic_samples;
@@ -783,50 +818,49 @@ struct PhaseProcessor::Impl
 		if (!analytic())
 			return state;
 		if (record_assignment)
-			++statistics.assignments;
-		state.attack_hold_frames = static_cast<uint32_t>(std::clamp<int64_t>(std::llround(
-			settings.preserve_attack_ms * 0.001 * region.sample_rate), 0, region.pcm_len));
-		if (state.attack_hold_frames < region.pcm_len && settings.preserve_attack_ms > 0.0f)
-			state.attack_fade_frames = (std::min)(region.pcm_len - state.attack_hold_frames,
-				static_cast<uint32_t>(std::llround(region.sample_rate * 0.010)));
+			assignment_count.fetch_add(1, std::memory_order_relaxed);
 		const uint64_t identity = event_hash(serial, channel, note);
 
-		Entry& entry = entry_for(region, region_id);
-		ensure_analytic(entry, region);
+		Entry* entry_ptr = nullptr;
+		if (region_id < prepared_region_span.load(std::memory_order_acquire) &&
+			region_id < region_entries.size())
+			entry_ptr = region_entries[region_id];
+		if (!entry_ptr || !entry_ptr->prepared())
+		{
+			std::lock_guard lock(entry_mutex);
+			entry_ptr = &entry_for(region, region_id);
+			ensure_analytic(*entry_ptr, region);
+		}
+		Entry& entry = *entry_ptr;
+		state.attack_hold_frames = entry.attack_hold_frames;
+		state.attack_fade_frames = entry.attack_fade_frames;
 		state.kind = PhaseVoiceState::Kind::Analytic;
 		state.quadrature_left = entry.quadrature_left.data();
 		state.quadrature_right = region.channels == 2 ? entry.quadrature_right.data() :
 			entry.quadrature_left.data();
-		auto rotate = [&](uint64_t angle_hash) {
-			const double angle = (unit_from_hash(splitmix64(angle_hash)) * 2.0 - 1.0) *
-				pi * settings.strength;
-			state.cosine = static_cast<float>(std::cos(angle));
-			state.sine = static_cast<float>(std::sin(angle));
-			state.scale_left = analytic_scale(state.cosine, state.sine,
-				entry.original_energy_left, entry.quadrature_energy_left, entry.cross_energy_left);
-			state.scale_right = region.channels == 2 ? analytic_scale(state.cosine, state.sine,
-				entry.original_energy_right, entry.quadrature_energy_right, entry.cross_energy_right) :
-				state.scale_left;
+		auto apply = [&](const Entry::Rotation& rotation) {
+			state.cosine = rotation.cosine;
+			state.sine = rotation.sine;
+			state.scale_left = rotation.scale_left;
+			state.scale_right = rotation.scale_right;
 		};
 		if (settings.continuous)
 		{
-			rotate(identity);
+			Entry::Rotation rotation;
+			compute_rotation(entry, identity, rotation);
+			apply(rotation);
 			return state;
 		}
 		const uint32_t variant_index = static_cast<uint32_t>(identity % settings.pool_size);
 		auto& rotation = entry.rotations[variant_index];
-		if (!entry.analytic_variants_seen[variant_index])
+		if (entry.analytic_variants_seen[variant_index].exchange(1, std::memory_order_relaxed) == 0)
 		{
-			rotate(hash_combine(hash_combine(settings.seed, variant_index), 0x414e474c45ULL));
-			rotation = {state.cosine, state.sine, state.scale_left, state.scale_right};
-			entry.analytic_variants_seen[variant_index] = true;
-			++statistics.cached_variants;
-			return state;
+			if (!entry.rotations_ready)
+				compute_rotation(entry, hash_combine(hash_combine(settings.seed, variant_index),
+					0x414e474c45ULL), rotation);
+			cached_variant_count.fetch_add(1, std::memory_order_relaxed);
 		}
-		state.cosine = rotation.cosine;
-		state.sine = rotation.sine;
-		state.scale_left = rotation.scale_left;
-		state.scale_right = rotation.scale_right;
+		apply(rotation);
 		return state;
 	}
 
@@ -1210,7 +1244,11 @@ bool PhaseProcessor::prepare(std::span<const SampleRegion> regions, const PhaseP
 			if (options.progress) options.progress(progress);
 		}
 		if (jobs.empty())
+		{
+			if (!options.stop.stop_requested())
+				state.prepared_region_span.store(regions.size(), std::memory_order_release);
 			return !options.stop.stop_requested();
+		}
 
 		const auto started = std::chrono::steady_clock::now();
 		auto record_time = [&] {
@@ -1253,6 +1291,8 @@ bool PhaseProcessor::prepare(std::span<const SampleRegion> regions, const PhaseP
 					std::filesystem::last_write_time(disk_file,
 						std::filesystem::file_time_type::clock::now(), ignored);
 					record_time();
+					if (!options.stop.stop_requested())
+						state.prepared_region_span.store(regions.size(), std::memory_order_release);
 					return !options.stop.stop_requested();
 				}
 			}
@@ -1301,6 +1341,7 @@ bool PhaseProcessor::prepare(std::span<const SampleRegion> regions, const PhaseP
 			prune_disk_cache(disk_directory, disk_file, options.maximum_disk_cache_bytes);
 		}
 		record_time();
+		state.prepared_region_span.store(regions.size(), std::memory_order_release);
 		return true;
 	}
 	catch (const PreparationCancelled&) { return false; }
@@ -1339,7 +1380,11 @@ PhaseVoiceState PhaseProcessor::reconstruct(const SampleRegion& region, uint64_t
 
 PhaseCacheStats PhaseProcessor::stats() const noexcept
 {
-	return impl_ ? impl_->statistics : PhaseCacheStats{};
+	if (!impl_) return {};
+	PhaseCacheStats result = impl_->statistics;
+	result.assignments = impl_->assignment_count.load(std::memory_order_relaxed);
+	result.cached_variants = impl_->cached_variant_count.load(std::memory_order_relaxed);
+	return result;
 }
 
 } // namespace safsyn

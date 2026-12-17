@@ -133,6 +133,8 @@ bool render_timed_midi_pcm(uint64_t duration_frames,
 		SynthEngine engine(options.sample_rate, options.voice_capacity);
 		engine.set_voice_model(options.voice_model, options.maximum_cohorts);
 		engine.set_render_threads(options.render_threads);
+		if (engine.render_threads() > 1)
+			engine.set_parallel_dispatch(true);
 		result.render_threads = engine.render_threads();
 		engine.set_soundfont(&soundfont);
 		engine.set_phase_settings(options.phase);
@@ -216,6 +218,7 @@ bool render_timed_midi_pcm(uint64_t duration_frames,
 			return false;
 		}
 
+		engine.begin_dispatch_batch();
 		auto write_output = [&](const float* audio, uint32_t frames) -> bool {
 			if (frames == 0)
 				return true;
@@ -448,6 +451,7 @@ bool render_timed_midi_pcm(uint64_t duration_frames,
 				return false;
 			}
 		}
+		engine.finish_dispatch_batch();
 		capture_engine_state();
 		if (cancelled_during_finalization)
 		{

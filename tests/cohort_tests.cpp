@@ -1483,6 +1483,88 @@ void test_oversubscribed_handoff()
 }
 }
 
+void test_parallel_dispatch()
+{
+	for (auto mode : {safsyn::PhaseMode::Coherent, safsyn::PhaseMode::Analytic})
+	{
+		auto bank = make_linked_stereo_bank(4000);
+		auto& region = bank.regions[0];
+		region.filter_cutoff_cents = 7600.0f;
+		region.filter_resonance_cb = 30.0f;
+		region.attack = 0.001f;
+		region.hold = 0.0005f;
+		region.decay = 0.01f;
+		region.sustain = 0.7f;
+		region.release = 0.02f;
+		safsyn::SynthEngine scalar(4000, 512), parallel(4000, 512), repeat(4000, 512);
+		for (auto* engine : {&scalar, &parallel, &repeat})
+		{
+			engine->set_voice_model(safsyn::VoiceModel::Cohorts, 512);
+			engine->set_soundfont(&bank);
+			safsyn::PhaseSettings phase;
+			phase.mode = mode;
+			phase.seed = 29;
+			engine->set_phase_settings(phase);
+			engine->prepare_playback(64);
+		}
+		parallel.set_render_threads(4);
+		parallel.set_parallel_dispatch(true);
+		repeat.set_render_threads(4);
+		repeat.set_parallel_dispatch(true);
+		auto feed = [&](safsyn::SynthEngine& engine, bool batched)
+		{
+			if (batched) engine.begin_dispatch_batch();
+			for (uint8_t note = 40; note < 96; ++note)
+			{
+				const uint32_t message = 0x90u | (uint32_t{note} << 8) | (uint32_t{88} << 16);
+				engine.consume_short_messages(&message, 1, note);
+			}
+			const uint32_t duplicate = 0x90u | (uint32_t{60} << 8) | (uint32_t{88} << 16);
+			const uint32_t duplicates[4] = {duplicate, duplicate, duplicate, duplicate};
+			engine.consume_short_messages(duplicates, 4, 1000);
+			const uint32_t filter = 0xB0u | (74u << 8) | (48u << 16);
+			engine.consume_short_messages(&filter, 1, 1001);
+			for (uint8_t note = 96; note < 112; ++note)
+			{
+				const uint32_t message = 0x90u | (uint32_t{note} << 8) | (uint32_t{100} << 16);
+				engine.consume_short_messages(&message, 1, 1002);
+			}
+			if (batched) engine.finish_dispatch_batch();
+			if (batched) engine.begin_dispatch_batch();
+			for (uint8_t note = 48; note < 80; ++note)
+			{
+				const uint32_t message = 0x80u | (uint32_t{note} << 8);
+				engine.consume_short_messages(&message, 1, 2000u + note);
+			}
+			if (batched) engine.finish_dispatch_batch();
+			engine.control_change(0, 10, 40);
+			engine.note_on(0, 45, 70);
+			engine.note_off(0, 45);
+		};
+		feed(parallel, true);
+		feed(repeat, false);
+		feed(scalar, false);
+		const auto expected = render(scalar, 300, 37);
+		const auto actual = render(parallel, 300, 37);
+		const auto repeated = render(repeat, 300, 37);
+		check(actual == repeated, "parallel dispatch stays bit-deterministic for fixed shards");
+		check(close_audio(expected, actual, 3e-4, 3e-5),
+			"parallel dispatch batches match scalar output within tolerance");
+		check(parallel.parallel_dispatch() && parallel.stats().parallel_render_calls > 0 &&
+			parallel.active_voice_count() == scalar.active_voice_count() &&
+			parallel.active_cohort_count() == scalar.active_cohort_count(),
+			"parallel dispatch preserves logical voices and cohorts when capacity is sufficient");
+		for (auto* engine : {&scalar, &parallel, &repeat})
+			engine->control_change(0, 120, 0);
+		render(parallel, 1024, 17);
+		render(scalar, 1024, 17);
+		render(repeat, 1024, 17);
+		check(parallel.active_voice_count() == 0 && parallel.active_cohort_count() == 0 &&
+			scalar.active_voice_count() == 0 && repeat.active_voice_count() == 0,
+			"parallel dispatch retires and drains cohorts after all sound off");
+	}
+}
+
 int main()
 {
 	test_coherent_and_phase_duplicates();
@@ -1507,6 +1589,7 @@ int main()
 	test_steal_state_changes();
 	test_parallel_cohort_render();
 	test_parallel_cohort_render(true);
+	test_parallel_dispatch();
 	test_coherent_vector_boundaries();
 	test_phase_vector_boundaries();
 	test_wide_group_runs();

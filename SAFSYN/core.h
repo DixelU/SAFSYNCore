@@ -128,6 +128,14 @@ class CohortEngine;
 struct CohortEngineState;
 struct RegionIndex;
 
+// One consecutive run of identical short messages for batched note dispatch.
+struct NoteRun
+{
+	uint32_t message = 0;
+	uint32_t count = 0;
+	uint64_t onset_identity = 0;
+};
+
 class SynthEngine
 {
 public:
@@ -179,6 +187,10 @@ public:
 	// Untimestamped callers use the current audio frame as the onset identity.
 	void consume_short_messages(const uint32_t* packed_messages, size_t count,
 		std::optional<uint64_t> tick = {}) noexcept;
+	// Accumulate note runs across several consume calls and dispatch them as one
+	// batch. Rendering, controllers and direct note methods still flush first.
+	void begin_dispatch_batch() noexcept;
+	void finish_dispatch_batch() noexcept;
 	void render_audio(float* interleaved_stereo, uint32_t frames) noexcept;
 	void set_phase_settings(const PhaseSettings& settings) noexcept;
 	// Precompute phase PCM and reserve finite cohort/worker storage before playback.
@@ -192,6 +204,10 @@ public:
 	// accumulation order used by the reference hashes.
 	void set_render_threads(size_t threads) noexcept;
 	size_t render_threads() const noexcept;
+	// Parallel note/tie dispatch across deterministic key shards. Opt-in;
+	// single-shard rendering keeps the exact reference semantics.
+	void set_parallel_dispatch(bool enabled) noexcept;
+	bool parallel_dispatch() const noexcept;
 
 	// Explicit compatibility/stress path for reproducing the old flattened SF2
 	// behavior. Normal playback always selects the channel bank and program.
@@ -265,7 +281,15 @@ private:
 	double compute_base_increment(const SampleRegion& region, uint8_t note) const noexcept;
 	void compute_gains(const SampleRegion& region, uint8_t channel, uint8_t velocity,
 		float& left, float& right) const noexcept;
+	// Region/channel-only derivatives used by the cohort dispatch caches. The
+	// pan cosine/sine exclude velocity and attenuation so one entry serves every
+	// note while preserving the original multiplication order.
+	void prepare_region_gains(const SampleRegion& region, uint8_t channel,
+		float& left, float& right) const noexcept;
+	detail::FilterCoefficients prepare_region_filter(const SampleRegion& region,
+		uint8_t channel) const noexcept;
 	float release_seconds(const SampleRegion& region, uint8_t channel) const noexcept;
+	float velocity_amplitude(uint8_t velocity) const noexcept;
 	float release_coefficient(float seconds) const noexcept;
 	detail::FilterCoefficients filter_coefficients(const SampleRegion& region,
 		uint8_t channel) const noexcept;
@@ -294,6 +318,7 @@ private:
 		uint8_t note) const noexcept;
 	friend class CohortEngine;
 	friend struct CohortEngineState;
+	friend struct CohortShardState;
 
 	const Soundfont* soundfont_ = nullptr;
 	std::unique_ptr<RegionIndex> region_index_;
@@ -303,6 +328,8 @@ private:
 	uint32_t sample_rate_ = 48000;
 	uint64_t next_serial_ = 1;
 	std::optional<uint64_t> midi_tick_;
+	bool batch_dispatch_ = false;
+	void flush_pending_dispatch() noexcept;
 	bool all_regions_mode_ = false;
 	float master_volume_ = 1.0f;
 	VoiceModel voice_model_ = VoiceModel::Individual;
