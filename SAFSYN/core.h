@@ -204,8 +204,9 @@ public:
 	// accumulation order used by the reference hashes.
 	void set_render_threads(size_t threads) noexcept;
 	size_t render_threads() const noexcept;
-	// Parallel note/tie dispatch across deterministic key shards. Opt-in;
-	// single-shard rendering keeps the exact reference semantics.
+	// Opt in to dispatch across key shards for unbounded cohorts. A finite
+	// ceiling always uses one shared pool with parallel mixing. The preference
+	// survives voice-model changes, and the getter reflects the current ceiling.
 	void set_parallel_dispatch(bool enabled) noexcept;
 	bool parallel_dispatch() const noexcept;
 

@@ -1483,6 +1483,59 @@ void test_oversubscribed_handoff()
 }
 }
 
+void test_bounded_parallel_dispatch()
+{
+	auto bank = make_bank(4000, true, 0.001f, 1.0f);
+	for (auto mode : {safsyn::PhaseMode::Coherent, safsyn::PhaseMode::Analytic})
+	{
+		safsyn::SynthEngine scalar(4000), parallel(4000);
+		for (auto* engine : {&scalar, &parallel})
+		{
+			engine->set_voice_model(safsyn::VoiceModel::Cohorts, 64);
+			if (engine == &parallel)
+			{
+				engine->set_render_threads(4);
+				engine->set_parallel_dispatch(true);
+			}
+			engine->set_soundfont(&bank);
+			safsyn::PhaseSettings phase;
+			phase.mode = mode;
+			engine->set_phase_settings(phase);
+			engine->prepare_playback(256);
+			engine->begin_dispatch_batch();
+
+			// Repeated short notes on one key have overlapping piano tails.
+			// The key must be able to use more than one worker's share.
+			const uint32_t melody[] = {0x7f4890, 0x004880};
+			for (uint64_t tick = 0; tick < 20; ++tick)
+			{
+				engine->consume_short_messages(melody, 2, tick);
+				render(*engine, 8);
+			}
+			check(engine->active_cohort_count() == 20 && engine->stats().cohort_capacity_steals == 0,
+				"repeated notes can use the entire shared cohort pool");
+
+			// Fill the pool with quiet releases, then force real steals.
+			for (uint32_t note = 0; note < 64; ++note)
+			{
+				const uint32_t quiet[] = {0x0a0090 | (note << 8), 0x80 | (note << 8)};
+				engine->consume_short_messages(quiet, 2, 20);
+			}
+			engine->finish_dispatch_batch();
+			check(engine->active_cohort_count() == 64 && engine->stats().cohort_capacity_steals == 20,
+				"only onsets beyond the global limit steal a cohort");
+		}
+		check(close_audio(render(scalar, 256), render(parallel, 256)),
+			"quiet traffic preserves the same melody tails at the limit across thread counts");
+		check(!parallel.parallel_dispatch() && parallel.render_threads() == 4 &&
+			parallel.stats().parallel_render_calls != 0,
+			"bounded playback still mixes on worker threads");
+		parallel.set_voice_model(safsyn::VoiceModel::Cohorts);
+		check(parallel.parallel_dispatch() && parallel.render_threads() == 4,
+			"removing the ceiling restores the requested parallel dispatch");
+	}
+}
+
 void test_parallel_dispatch()
 {
 	for (auto mode : {safsyn::PhaseMode::Coherent, safsyn::PhaseMode::Analytic})
@@ -1499,7 +1552,7 @@ void test_parallel_dispatch()
 		safsyn::SynthEngine scalar(4000, 512), parallel(4000, 512), repeat(4000, 512);
 		for (auto* engine : {&scalar, &parallel, &repeat})
 		{
-			engine->set_voice_model(safsyn::VoiceModel::Cohorts, 512);
+			engine->set_voice_model(safsyn::VoiceModel::Cohorts);
 			engine->set_soundfont(&bank);
 			safsyn::PhaseSettings phase;
 			phase.mode = mode;
@@ -1589,6 +1642,7 @@ int main()
 	test_steal_state_changes();
 	test_parallel_cohort_render();
 	test_parallel_cohort_render(true);
+	test_bounded_parallel_dispatch();
 	test_parallel_dispatch();
 	test_coherent_vector_boundaries();
 	test_phase_vector_boundaries();

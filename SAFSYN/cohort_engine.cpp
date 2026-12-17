@@ -2463,9 +2463,9 @@ struct CohortShardState
 	}
 };
 
-// Top-level cohort dispatcher. One shard preserves the historic single-owner
-// path; opt-in parallel dispatch splits keys across deterministic shards, each
-// with its own cohorts, note stacks, stealing state and worker lane.
+// Key shards have independent note stacks and cannot borrow each other's slots.
+// A finite ceiling needs one pool for admission, channel reserves and stealing.
+// Its mixer still distributes voice ranges and stolen tails across workers.
 struct CohortEngineState
 {
 	struct Shard
@@ -2501,7 +2501,7 @@ struct CohortEngineState
 	uint64_t epoch = 0;
 	size_t requested_threads = 1;
 	size_t maximum_cohorts = 0;
-	bool parallel = false;
+	bool parallel_dispatch_requested = false;
 	uint64_t pending_messages = 0;
 
 	CohortEngineState() { rebuild_shards(1); }
@@ -2511,12 +2511,7 @@ struct CohortEngineState
 
 	size_t desired_shard_count() const noexcept
 	{
-		if (!parallel || requested_threads <= 1)
-			return 1;
-		size_t count = std::clamp(requested_threads, size_t{1}, size_t{64});
-		if (maximum_cohorts != 0 && count > maximum_cohorts)
-			count = maximum_cohorts;
-		return (std::max)(count, size_t{1});
+		return parallel_dispatch_enabled() ? requested_threads : 1;
 	}
 
 	void stop_workers() noexcept
@@ -2535,15 +2530,11 @@ struct CohortEngineState
 		shards.clear();
 		pending_messages = 0;
 		shards.resize(count);
-		const size_t base = maximum_cohorts ? maximum_cohorts / count : 0;
-		const size_t extra = maximum_cohorts ? maximum_cohorts % count : 0;
-		const size_t internal_threads = parallel ? 1 : requested_threads;
-		for (size_t lane = 0; lane < count; ++lane)
+		for (auto& shard : shards)
 		{
-			auto& shard = shards[lane];
 			shard.state = std::make_unique<CohortShardState>();
-			shard.state->maximum_cohorts = maximum_cohorts == 0 ? 0 : base + (lane < extra ? 1 : 0);
-			shard.state->set_render_threads(internal_threads);
+			shard.state->maximum_cohorts = maximum_cohorts;
+			shard.state->set_render_threads(count == 1 ? requested_threads : 1);
 		}
 		for (uint32_t key = 0; key < key_shard.size(); ++key)
 		{
@@ -2748,37 +2739,34 @@ struct CohortEngineState
 	void set_render_threads(size_t threads) noexcept
 	{
 		requested_threads = std::clamp(threads, size_t{1}, size_t{64});
-		if (parallel)
-		{
-			const size_t desired = desired_shard_count();
-			if (shards.size() != desired)
-				rebuild_shards(desired);
-		}
-		else
-		{
-			if (shards.empty())
-				rebuild_shards(1);
-			else
-				shards[0].state->set_render_threads(requested_threads);
-		}
+		const size_t desired = desired_shard_count();
+		if (shards.size() != desired)
+			rebuild_shards(desired);
+		else if (desired == 1)
+			shards[0].state->set_render_threads(requested_threads);
 	}
 
 	void set_parallel_dispatch(bool enabled) noexcept
 	{
-		if (parallel == enabled)
+		if (parallel_dispatch_requested == enabled)
 			return;
-		parallel = enabled;
-		rebuild_shards(desired_shard_count());
+		parallel_dispatch_requested = enabled;
+		const size_t desired = desired_shard_count();
+		if (shards.size() != desired)
+			rebuild_shards(desired);
 	}
 
-	bool parallel_dispatch_enabled() const noexcept { return parallel; }
+	bool parallel_dispatch_enabled() const noexcept
+	{
+		return parallel_dispatch_requested && maximum_cohorts == 0;
+	}
 	bool have_workers() const noexcept { return shards.size() > 1 && !workers.empty(); }
 
 	size_t render_threads() const noexcept
 	{
 		if (shards.empty())
 			return 1;
-		if (parallel)
+		if (shards.size() > 1)
 			return shards.size();
 		return shards[0].state->render_threads();
 	}

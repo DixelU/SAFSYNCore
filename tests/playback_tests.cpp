@@ -305,10 +305,12 @@ void analytic_tick_queue_test()
 void parallel_test()
 {
 	auto config = options(); config.render_threads = 4; config.mastering.output_gain_db = -12;
+	config.maximum_cohorts = 512;
 	auto source = bank(); auto midi = file(512, true);
 	safsyn::BufferedSynth first(source, config, midi); first.start(); const auto a = collect(first);
 	safsyn::BufferedSynth second(source, config, midi); second.start(); const auto b = collect(second);
 	check(first.stats().render_threads == 4 && first.stats().engine.parallel_render_calls > 0, "cohort worker pool not used");
+	check(first.stats().engine.cohort_capacity_steals == 0, "parallel playback stole voices within the global limit");
 	check(a == b, "fixed-thread playback is not deterministic");
 	config.render_threads = 1;
 	safsyn::BufferedSynth scalar(source, config, midi); scalar.start(); const auto c = collect(scalar);
