@@ -18,7 +18,7 @@ enum class SmfDiagnosticSeverity : uint8_t { Warning, Error };
 struct SmfDiagnostic
 {
 	SmfDiagnosticSeverity severity = SmfDiagnosticSeverity::Error;
-	uint32_t track = UINT32_MAX;
+	uint32_t track = std::numeric_limits<uint32_t>::max();
 	uint64_t byte_offset = 0;
 	std::string message;
 };
@@ -237,12 +237,16 @@ struct SmfAnalysis
 	std::vector<SmfDiagnostic> diagnostics;
 };
 
-bool analyze_smf(const SmfFile& file, const SmfAnalysisOptions& options,
+bool analyze_smf(
+	const SmfFile& file,
+	const SmfAnalysisOptions& options,
 	SmfAnalysis& analysis) noexcept;
 
 // Recognizes the Universal Real-Time Device Control / Master Volume message.
 // The returned value is the MIDI little-endian 14-bit volume (0..16383).
-bool decode_universal_master_volume(const SmfFile& file, const SmfEvent& event,
+bool decode_universal_master_volume(
+	const SmfFile& file,
+	const SmfEvent& event,
 	uint16_t& value14) noexcept;
 
 } // namespace safsyn

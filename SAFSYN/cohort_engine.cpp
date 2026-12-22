@@ -43,11 +43,13 @@ uint64_t wait_for_change(std::atomic<uint64_t>& value, uint64_t previous, unsign
 	for (unsigned spin = 0; spin < spins; ++spin)
 	{
 		const uint64_t current = value.load(std::memory_order_acquire);
-		if (current != previous) return current;
+		if (current != previous)
+			return current;
 #if defined(_M_X64) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 		_mm_pause();
 #endif
 	}
+
 	uint64_t current;
 	do
 	{
@@ -99,21 +101,27 @@ struct OnsetCandidateTable
 	{
 		if (requested <= entries.size())
 			return;
+
 		size_t capacity = entries.empty() ? size_t{256} : entries.size();
+
 		while (capacity < requested)
 			capacity <<= 1;
+
 		rehash(capacity);
 	}
 
 	void reset() noexcept
 	{
 		++epoch;
+
 		if (epoch == 0)
 		{
 			epoch = 1;
+
 			for (auto& entry : entries)
 				entry.epoch = 0;
 		}
+
 		count = 0;
 	}
 
@@ -123,11 +131,14 @@ struct OnsetCandidateTable
 			rehash(256);
 		else if ((count + 1) * 2 > entries.size())
 			rehash(entries.size() * 2);
+
 		const size_t mask = entries.size() - 1;
 		size_t index = hash_key(region, note, velocity) & mask;
+
 		for (;;)
 		{
 			auto& entry = entries[index];
+
 			if (entry.epoch != epoch)
 			{
 				entry.epoch = epoch;
@@ -138,8 +149,10 @@ struct OnsetCandidateTable
 				++count;
 				return &entry;
 			}
+
 			if (entry.region == region && entry.note == note && entry.velocity == velocity)
 				return &entry;
+
 			index = (index + 1) & mask;
 		}
 	}
@@ -163,13 +176,17 @@ private:
 		entries.assign(capacity, Entry{});
 		count = 0;
 		const size_t mask = capacity - 1;
+
 		for (const auto& old : previous)
 		{
 			if (old.epoch != keep_epoch || !old.region)
 				continue;
+
 			size_t index = hash_key(old.region, old.note, old.velocity) & mask;
+
 			while (entries[index].epoch == keep_epoch)
 				index = (index + 1) & mask;
+
 			entries[index] = old;
 			++count;
 		}
@@ -234,6 +251,7 @@ __m128 rotated_sum(__m128 x, __m128 q, __m128d count, __m128d cosine, __m128d si
 		return _mm_cvtpd_ps(_mm_add_pd(_mm_mul_pd(xd, count),
 			_mm_sub_pd(_mm_mul_pd(xd, cosine), _mm_mul_pd(qd, sine))));
 	};
+
 	return _mm_movelh_ps(half(x, q), half(_mm_movehl_ps(x, x), _mm_movehl_ps(q, q)));
 }
 #endif
@@ -246,6 +264,7 @@ struct CohortSlot
 	uint32_t note_previous = invalid_index;
 	uint32_t note_next = invalid_index;
 	bool occupied = false;
+
 	// A coherent attack can be stolen before any sample is needed. Until then
 	// only the onset fields, stage and phase multiplicity are live.
 	bool deferred = false;
@@ -268,7 +287,10 @@ struct StealInfo
 	CohortStage stage = CohortStage::Off;
 	uint8_t note = 0;
 
-	void invalidate() noexcept { level_frame = (std::numeric_limits<uint64_t>::max)(); }
+	void invalidate() noexcept
+	{
+		level_frame = (std::numeric_limits<uint64_t>::max)();
+	}
 };
 
 // Per-region constants and per-channel/region derivatives used by note dispatch.
@@ -302,6 +324,7 @@ struct LogicalBatch
 	uint64_t held = 0;
 	uint64_t sustained = 0;
 	uint64_t onset_identity = 0;
+
 	// The next older held batch, skipping notes waiting for pedal-up.
 	size_t previous_search_end = 0;
 	size_t first_link = 0;
@@ -358,6 +381,7 @@ struct RegionMatch
 struct RegionMatchCache
 {
 	static constexpr uint32_t unknown = (std::numeric_limits<uint32_t>::max)();
+
 	struct Entry
 	{
 		uint32_t begin = unknown;
@@ -367,13 +391,17 @@ struct RegionMatchCache
 	};
 
 	const Soundfont* bank = nullptr;
+
 	// Bank/program to a key-by-velocity table of ranges in matches.
 	std::unordered_map<uint32_t, std::vector<Entry>> presets;
 	std::vector<RegionMatch> matches;
 	std::array<uint32_t, 16> channel_presets;
 	std::array<Entry*, 16> channel_tables{};
 
-	RegionMatchCache() noexcept { channel_presets.fill(unknown); }
+	RegionMatchCache() noexcept
+	{
+		channel_presets.fill(unknown);
+	}
 
 	void clear() noexcept
 	{
@@ -390,13 +418,17 @@ struct CohortShardState
 {
 	// Read the diagnostic override once, before any render workers are started.
 	const bool use_avx2 = !std::getenv("SAFSYN_DISABLE_AVX2") && detail::avx2_available();
+
 	// Retirements found while rendering a slot range, applied later by the owner.
 	struct RetiredList
 	{
 		uint32_t* indices = nullptr;
 		uint32_t count = 0;
 
-		void push_back(uint32_t index) noexcept { indices[count++] = index; }
+		void push_back(uint32_t index) noexcept
+		{
+			indices[count++] = index;
+		}
 	};
 
 	struct ParallelRenderState
@@ -412,10 +444,13 @@ struct CohortShardState
 			uint32_t retired = 0;
 			bool mixed = false;
 		};
+
 		static constexpr size_t chunks_per_lane = 8;
 		static constexpr size_t minimum_chunk_slots = 16;
+
 		// Bounds chunk buffers for very long offline blocks (float samples).
 		static constexpr size_t maximum_audio_samples = size_t{1} << 23;
+
 		// Cohort frames that make a participant worth its wake-up.
 		static constexpr uint64_t work_per_participant = 8192;
 
@@ -434,6 +469,7 @@ struct CohortShardState
 		{
 			std::atomic<uint64_t> state{0};
 		};
+
 		std::array<Signal, 64> signals;
 		alignas(64) std::atomic<size_t> next_chunk{0};
 #ifdef _MSC_VER
@@ -451,7 +487,10 @@ struct CohortShardState
 		size_t stride = 0;
 		uint64_t epoch = 0;
 
-		size_t lanes() const noexcept { return workers.size() + 1; }
+		size_t lanes() const noexcept
+		{
+			return workers.size() + 1;
+		}
 
 		size_t chunk_begin(size_t chunk) const noexcept
 		{
@@ -467,9 +506,12 @@ struct CohortShardState
 			chunk_count = (std::max)(size_t{1}, (std::min)({lanes() * chunks_per_lane,
 				slots / minimum_chunk_slots, affordable}));
 			const size_t floats = chunk_count * stride;
-			if (audio.size() < floats) audio.resize(floats);
-			if (retired.size() < slots) retired.resize(slots);
-			if (chunks.size() < chunk_count) chunks.resize(chunk_count);
+			if (audio.size() < floats)
+				audio.resize(floats);
+			if (retired.size() < slots)
+				retired.resize(slots);
+			if (chunks.size() < chunk_count)
+				chunks.resize(chunk_count);
 		}
 
 		~ParallelRenderState()
@@ -479,14 +521,17 @@ struct CohortShardState
 				signals[lane].state.store(stop, std::memory_order_release);
 				signals[lane].state.notify_one();
 			}
+
 			workers.clear();
 		}
 	};
 
 	std::vector<CohortSlot> cohorts;
+
 	// A retired slot uses its channel link for the free list.
 	uint32_t first_free = invalid_index;
 	std::vector<StealInfo> steal_info;
+
 	// Reuse storage at key granularity. A burst moving across keys should
 	// not leave a peak-sized allocation behind on every key.
 	std::array<NoteStack, 16 * 128> stack_storage;
@@ -503,6 +548,7 @@ struct CohortShardState
 	size_t maximum_cohorts = 0;
 	RenderStats shard_stats;
 	uint64_t next_serial = 1;
+
 	struct StealFade
 	{
 		std::vector<float> audio;
@@ -513,19 +559,23 @@ struct CohortShardState
 		// needs the full fade window starting at the current audio frame.
 		void rewind_for_steal() noexcept
 		{
-			if (first == 0) return;
+			if (first == 0)
+				return;
+
 			const size_t samples = size_t{remaining} * 2;
 			std::memmove(audio.data(), audio.data() + size_t{first} * 2, samples * sizeof(float));
 			std::fill(audio.begin() + samples, audio.end(), 0.0f);
 			first = 0;
 		}
 	};
+
 	struct FadeVoice
 	{
 		RenderCohort cohort;
 		double increment;
 		float amplitude;
 	};
+
 	static constexpr size_t fade_batch_size = 256;
 	std::vector<FadeVoice> pending_fades;
 	std::array<StealFade, 16> steal_fades;
@@ -570,6 +620,7 @@ struct CohortShardState
 			init_bank = owner.soundfont_;
 			init_all_regions = owner.all_regions_mode_;
 		}
+
 		if (region_channel_init.size() <= region_id)
 			region_channel_init.resize(region_id + 1);
 		if (region_envelopes.size() <= region_id)
@@ -581,22 +632,26 @@ struct CohortShardState
 	{
 		ensure_init_bank(owner, region_id);
 		auto& entry = region_channel_init[region_id][channel];
+
 		if (entry.gain_version != gain_versions[channel])
 		{
 			owner.prepare_region_gains(region, channel, entry.cosine, entry.sine);
 			entry.gain_version = gain_versions[channel];
 		}
+
 		if (entry.filter_version != filter_versions[channel])
 		{
 			entry.filter = owner.prepare_region_filter(region, channel);
 			entry.filter_version = filter_versions[channel];
 		}
+
 		if (entry.release_version != release_versions[channel])
 		{
 			entry.release_seconds = owner.release_seconds(region, channel);
 			entry.release_coefficient = owner.release_coefficient(entry.release_seconds);
 			entry.release_version = release_versions[channel];
 		}
+
 		return entry;
 	}
 
@@ -605,6 +660,7 @@ struct CohortShardState
 	{
 		ensure_init_bank(owner, region_id);
 		auto& entry = region_envelopes[region_id];
+
 		if (!entry.ready)
 		{
 			const double rate = static_cast<double>(owner.sample_rate_);
@@ -612,6 +668,7 @@ struct CohortShardState
 				std::round(static_cast<double>(region.hold) * rate)));
 			if (region.attack > 0.0f)
 				entry.attack_increment = 1.0f / (region.attack * owner.sample_rate_);
+
 			entry.decay_enabled = region.decay > 0.0f && region.sustain < 1.0f;
 			if (entry.decay_enabled)
 				entry.decay_increment = (region.sustain - 1.0f) /
@@ -619,6 +676,7 @@ struct CohortShardState
 			entry.sustain = region.sustain;
 			entry.ready = true;
 		}
+
 		return entry;
 	}
 
@@ -626,6 +684,7 @@ struct CohortShardState
 	{
 		note_stacks.fill(nullptr);
 		free_stacks = nullptr;
+
 		for (auto& stack : stack_storage)
 		{
 			stack.clear();
@@ -651,6 +710,7 @@ struct CohortShardState
 	{
 		if (!handle.valid() || handle.index >= cohorts.size())
 			return nullptr;
+
 		auto& slot = cohorts[handle.index];
 		return slot.occupied && slot.generation == handle.generation ? &slot : nullptr;
 	}
@@ -687,6 +747,7 @@ struct CohortShardState
 		next = channel_heads[channel];
 		if (next != invalid_index)
 			cohorts[next].channel_previous = index;
+
 		channel_heads[channel] = index;
 		++active_cohorts_by_channel[channel];
 
@@ -695,6 +756,7 @@ struct CohortShardState
 		slot.note_next = note_heads[key];
 		if (slot.note_next != invalid_index)
 			cohorts[slot.note_next].note_previous = index;
+
 		note_heads[key] = index;
 	}
 
@@ -711,6 +773,7 @@ struct CohortShardState
 			cohorts[next].channel_previous = slot.channel_previous;
 		if (steal_cursors[channel] == index)
 			steal_cursors[channel] = next != invalid_index ? next : channel_heads[channel];
+
 		--active_cohorts_by_channel[channel];
 
 		const size_t key = note_index(channel, slot.cohort.note);
@@ -738,6 +801,7 @@ struct CohortShardState
 		unlink_cohort(index);
 		--active_cohort_count;
 		slot.occupied = false;
+
 		if (slot.deferred)
 		{
 			--deferred_by_channel[slot.cohort.channel];
@@ -745,6 +809,7 @@ struct CohortShardState
 		}
 		else
 			slot.cohort = {};
+
 		push_free_slot(index);
 	}
 
@@ -761,8 +826,10 @@ struct CohortShardState
 	{
 		const size_t samples = static_cast<size_t>((std::max)(1L,
 			std::lround(owner.sample_rate_ * steal_fade_seconds))) * 2;
-		for (auto& fade : steal_fades) fade.audio.resize(samples);
-		if (parallel_render) reserve_parallel_fades(*parallel_render, samples);
+		for (auto& fade : steal_fades)
+			fade.audio.resize(samples);
+		if (parallel_render)
+			reserve_parallel_fades(*parallel_render, samples);
 	}
 
 	// Capture the release at the instant of the steal so later MIDI controls
@@ -783,10 +850,12 @@ struct CohortShardState
 		const auto frames = static_cast<uint32_t>(fade.audio.size() / 2);
 		const double increment = cohort.base_inc * owner.channels_[cohort.channel].pitch_bend_ratio;
 		const float amplitude = owner.channel_amplitude(cohort.channel);
+
 		if (parallel_render && batch_limit > 1)
 		{
 			if (pending_fades.size() >= batch_limit)
 				flush_stolen_voices(owner);
+
 			pending_fades.push_back({cohort, increment, amplitude});
 		}
 		else
@@ -794,6 +863,7 @@ struct CohortShardState
 			flush_stolen_voices(owner);
 			render_voice<true>(owner, cohort, fade.audio.data(), frames, increment, amplitude);
 		}
+
 		fade.remaining = frames;
 	}
 
@@ -801,6 +871,7 @@ struct CohortShardState
 	{
 		if (pending_fades.empty())
 			return;
+
 		const size_t samples = steal_fades.front().audio.size();
 		const auto frames = static_cast<uint32_t>(samples / 2);
 		const size_t count = pending_fades.size();
@@ -817,6 +888,7 @@ struct CohortShardState
 			state.chunk_count = (std::min)(count, participants * ParallelRenderState::chunks_per_lane);
 			run_workers(state, participants);
 			state.rendering_fades = false;
+
 			// Workers write one buffer per victim. Mix in steal order to keep the
 			// floating-point sum independent of how the workers divide the batch.
 			for (size_t i = 0; i < count; ++i)
@@ -829,6 +901,7 @@ struct CohortShardState
 				render_voice<true>(owner, voice.cohort, steal_fades[voice.cohort.channel].audio.data(),
 					frames, voice.increment, voice.amplitude);
 		}
+
 		pending_fades.clear();
 	}
 
@@ -837,7 +910,9 @@ struct CohortShardState
 		for (auto& fade : steal_fades)
 		{
 			const auto count = (std::min)(frames, fade.remaining);
-			if (count == 0) continue;
+			if (count == 0)
+				continue;
+
 			add_mix_buffer(out, fade.audio.data() + size_t{fade.first} * 2, size_t{count} * 2);
 			fade.first += count;
 			fade.remaining -= count;
@@ -850,6 +925,7 @@ struct CohortShardState
 		const size_t reserve = maximum_cohorts / counts.size();
 		uint8_t victim_channel = request_channel;
 		auto& stats = shard_stats;
+
 		if (counts[request_channel] == 0 || counts[request_channel] < reserve)
 		{
 			// Every channel has the same reserve, so the largest count also
@@ -868,6 +944,7 @@ struct CohortShardState
 		const uint32_t head = channel_heads[victim_channel];
 		if (head == invalid_index)
 			return invalid_index;
+
 		constexpr size_t probe_limit = 32;
 		const size_t probe_count = (std::min)(probe_limit, counts[victim_channel]);
 		uint32_t index = steal_cursors[victim_channel];
@@ -879,11 +956,13 @@ struct CohortShardState
 		int best_priority = -1;
 		double best_level = 0.0;
 		uint64_t best_serial = 0;
+
 		for (size_t offset = 0; offset < probe_count; ++offset)
 		{
 			auto& cohort = steal_info[index];
 			const uint32_t current = index;
 			index = cohort.next != invalid_index ? cohort.next : head;
+
 			// A new attack is silent. Recompute its level only after rendering,
 			// or after a gain, multiplicity or stage change affects the ranking.
 			if (cohort.level_frame != owner.stats_.rendered_frames)
@@ -896,12 +975,14 @@ struct CohortShardState
 				cohort.stage = voice.stage;
 				cohort.level_frame = owner.stats_.rendered_frames;
 			}
+
 			// Other keys outrank the incoming key, then prefer releases, lower
 			// levels and finally the newest serial. Keep the original tie order.
 			const int priority = 2 * (cohort.note != protected_note) +
 				(cohort.stage == CohortStage::Release);
 			if (priority < best_priority)
 				continue;
+
 			const double level = cohort.level;
 			if (priority > best_priority || level < best_level ||
 				(level == best_level && cohort.oldest_serial > best_serial))
@@ -912,14 +993,17 @@ struct CohortShardState
 				best_serial = cohort.oldest_serial;
 			}
 		}
+
 		steal_cursors[victim_channel] = index;
 		uint32_t visits = static_cast<uint32_t>(probe_count);
+
 		if (best_priority < 2 && victim_channel == request_channel)
 		{
 			for (uint16_t distance = 1; distance < 128; ++distance)
 			{
 				const uint8_t note = static_cast<uint8_t>((request_note + distance) & 0x7f);
 				const uint32_t representative = note_heads[note_index(victim_channel, note)];
+
 				if (representative != invalid_index)
 				{
 					best = representative;
@@ -928,6 +1012,7 @@ struct CohortShardState
 				}
 			}
 		}
+
 		stats.steal_candidate_visits += visits;
 		stats.maximum_steal_probe = (std::max)(stats.maximum_steal_probe, visits);
 		++stats.steal_searches;
@@ -941,24 +1026,29 @@ struct CohortShardState
 			const uint32_t index = steal_candidate(owner, channel, note);
 			if (index == invalid_index)
 				return invalid_index;
+
 			auto& victim = cohorts[index].cohort;
 			shard_stats.stolen_voices += victim.phase.multiplicity;
 			++shard_stats.cohort_capacity_steals;
 			capture_steal_fade(owner, victim);
 			retire_cohort(index);
 		}
+
 		if (first_free == invalid_index)
 		{
 			if (cohorts.size() >= invalid_index)
 				return invalid_index;
+
 			// Hand out fresh slots in ascending order, recycled slots in LIFO order.
 			const auto base = static_cast<uint32_t>(cohorts.size());
 			const auto end = base + (std::min)(uint32_t{256}, invalid_index - base);
 			steal_info.resize(end);
 			cohorts.resize(end);
+
 			for (auto i = end; i > base; --i)
 				push_free_slot(i - 1);
 		}
+
 		const uint32_t index = first_free;
 		first_free = steal_info[index].next;
 		cohorts[index].next_generation();
@@ -975,12 +1065,14 @@ struct CohortShardState
 			invalid_index, voice.stage, voice.note};
 		if (voice.env != 0.0f)
 			info.invalidate();
+
 		slot.occupied = true;
 		link_cohort(index);
 		++active_cohort_count;
 		++shard_stats.cohorts_created;
 		if (starts_logical_voices)
 			active_logical += count;
+
 		shard_stats.maximum_cohort_multiplicity = (std::max)(
 			shard_stats.maximum_cohort_multiplicity, count);
 		update_peaks(owner);
@@ -992,6 +1084,7 @@ struct CohortShardState
 		const auto& init = envelope_init(owner, *cohort.region, cohort.region_id);
 		cohort.env = 0.0f;
 		cohort.hold_samples_left = init.hold_samples;
+
 		if (cohort.region->attack > 0.0f)
 		{
 			cohort.stage = CohortStage::Attack;
@@ -1029,7 +1122,9 @@ struct CohortShardState
 		const bool attacking = finish_attack && cohort.stage == CohortStage::Attack;
 		if (seconds <= 0.0f || (cohort.env <= 0.0f && !attacking))
 			return false;
+
 		cohort.stage = CohortStage::Release;
+
 		if (seconds_override >= 0.0f)
 		{
 			if (seconds_override == static_cast<float>(steal_fade_seconds))
@@ -1039,6 +1134,7 @@ struct CohortShardState
 					steal_release_coefficient = owner.release_coefficient(seconds_override);
 					steal_release_sample_rate = owner.sample_rate_;
 				}
+
 				cohort.release_coefficient = steal_release_coefficient;
 			}
 			else
@@ -1046,6 +1142,7 @@ struct CohortShardState
 		}
 		else
 			cohort.release_coefficient = init->release_coefficient;
+
 		cohort.release_override = seconds_override >= 0.0f;
 		cohort.finish_attack = attacking;
 		return true;
@@ -1056,12 +1153,14 @@ struct CohortShardState
 		uint8_t note, uint64_t onset_identity, bool assignment)
 	{
 		PhaseAggregate aggregate;
+
 		if (owner.phase_settings().mode == PhaseMode::Coherent)
 		{
 			aggregate.multiplicity = count;
 			aggregate.singleton_valid = count == 1;
 			return aggregate;
 		}
+
 		for (uint64_t offset = 0; offset < count; ++offset)
 		{
 			const uint64_t phase_identity = owner.phase_settings().mode == PhaseMode::Analytic
@@ -1072,12 +1171,14 @@ struct CohortShardState
 					channel, note);
 			aggregate.add(state);
 		}
+
 		return aggregate;
 	}
 
 	void initialize_voice(SynthEngine& owner, RenderCohort& cohort) noexcept
 	{
 		const auto& init = channel_init(owner, cohort.channel, *cohort.region, cohort.region_id);
+
 		// Keep compute_gains' original multiplication order bit-for-bit.
 		const float stereo_gain = cohort.region->channels == 2 ? 1.4142135623730951f : 1.0f;
 		const float base_gain = cohort.region->attenuation *
@@ -1097,6 +1198,7 @@ struct CohortShardState
 		cohort.phase.singleton_valid = cohort.phase.multiplicity == 1;
 		if (info.stage == CohortStage::Release)
 			begin_release(owner, cohort, -1.0f, true);
+
 		slot.deferred = false;
 		--deferred_by_channel[cohort.channel];
 	}
@@ -1120,6 +1222,7 @@ struct CohortShardState
 			++first_serial;
 			--count;
 		}
+
 		release_layers(owner, stack, batch, first_serial, count);
 	}
 
@@ -1131,10 +1234,12 @@ struct CohortShardState
 			auto* source_slot = resolve(link);
 			if (!source_slot)
 				continue;
+
 			auto& source = source_slot->cohort;
 			if (!source.region || source.region->loop_mode == LoopMode::OneShot ||
 				source.stage == CohortStage::Release)
 				continue;
+
 			// A whole coherent release can keep its slot unless a previous split
 			// has a release to join. Re-link it exactly as a fresh allocation.
 			if (count == source.phase.multiplicity && !source.release_target.valid() &&
@@ -1149,6 +1254,7 @@ struct CohortShardState
 					retire_cohort(link.index);
 					continue;
 				}
+
 				unlink_cohort(link.index);
 				source_slot->next_generation();
 				source.stage = CohortStage::Release;
@@ -1157,8 +1263,10 @@ struct CohortShardState
 				++shard_stats.cohorts_created;
 				continue;
 			}
+
 			if (source_slot->deferred)
 				materialize(owner, link.index);
+
 			const auto target = source.release_target;
 			auto* target_slot = source.release_target_frame == owner.stats_.rendered_frames
 				? resolve(target) : nullptr;
@@ -1195,8 +1303,10 @@ struct CohortShardState
 				const uint32_t index = acquire_slot(owner, released.channel, released.note);
 				if (index == invalid_index)
 					continue;
+
 				cohorts[index].cohort = std::move(released);
 				const StableHandle handle = activate_slot(owner, index, count, false);
+
 				// Acquiring a slot can move the vector or steal the source.
 				if (auto* fresh_source = resolve(link))
 				{
@@ -1204,6 +1314,7 @@ struct CohortShardState
 					fresh_source->cohort.release_target_frame = owner.stats_.rendered_frames;
 				}
 			}
+
 			if (source_remains)
 				++shard_stats.cohort_splits;
 		}
@@ -1212,16 +1323,21 @@ struct CohortShardState
 	void refresh_one_shot_batch(const NoteStack& stack, LogicalBatch& batch) noexcept
 	{
 		bool active = false;
+
 		for (const auto link : stack.layers(batch))
 		{
 			auto* slot = resolve(link);
 			if (!slot || !slot->cohort.region)
 				continue;
+
 			if (slot->cohort.region->loop_mode == LoopMode::OneShot)
 				return;
+
 			active = active || slot->cohort.stage != CohortStage::Release;
 		}
+
 		batch.one_shot_blocking = false;
+
 		if (batch.one_shot_release_applied || !active)
 		{
 			batch.one_shot_release_pending = false;
@@ -1236,11 +1352,13 @@ struct CohortShardState
 		const uint64_t first_serial = next_serial;
 		next_serial += count;
 		auto& current = note_stacks[note_index(channel, note)];
+
 		if (!current)
 		{
 			current = free_stacks;
 			free_stacks = current->next_free;
 		}
+
 		auto& stack = *current;
 		LogicalBatch batch;
 		batch.first_link = stack.links.size();
@@ -1255,6 +1373,7 @@ struct CohortShardState
 			owner.phase_settings().mode == PhaseMode::Coherent;
 		auto& candidates = onset_candidates[channel];
 		uint64_t created = 0;
+
 		for (const RegionMatch& match : regions)
 		{
 			const size_t region_id = match.region_id;
@@ -1274,6 +1393,7 @@ struct CohortShardState
 						first_serial, count, channel, note, batch.onset_identity, true));
 					steal_info[candidate->handle.index].invalidate();
 				}
+
 				active_logical += count;
 				shard_stats.maximum_cohort_multiplicity = (std::max)(
 					shard_stats.maximum_cohort_multiplicity, phase.multiplicity);
@@ -1281,9 +1401,11 @@ struct CohortShardState
 				stack.links.push_back(candidate->handle);
 				continue;
 			}
+
 			const uint32_t index = acquire_slot(owner, channel, note);
 			if (index == invalid_index)
 				continue;
+
 			auto& slot = cohorts[index];
 			auto& cohort = slot.cohort;
 			cohort.region = region;
@@ -1294,6 +1416,7 @@ struct CohortShardState
 			cohort.base_inc = match.base_increment;
 			cohort.birth_frame = owner.stats_.rendered_frames;
 			cohort.oldest_serial = first_serial;
+
 			// Attack starts at zero, so neither gain nor phase can affect the
 			// steal ranking until a render or a control change needs the voice.
 			if (defer_attacks && region->attack > 0.0f && region->exclusive_class == 0)
@@ -1309,13 +1432,17 @@ struct CohortShardState
 				cohort.phase = make_phase_aggregate(owner, *region, region_id,
 					first_serial, count, channel, note, batch.onset_identity, true);
 			}
+
 			const auto handle = activate_slot(owner, index, count, true);
 			stack.links.push_back(handle);
 			if (candidate)
 				candidate->handle = handle;
+
 			++created;
 		}
+
 		batch.link_count = stack.links.size() - batch.first_link;
+
 		if (batch.link_count != 0)
 		{
 			record_onsets(owner, batch.link_count * count, created);
@@ -1347,15 +1474,20 @@ struct CohortShardState
 					note < region.lo_key || note > region.hi_key ||
 					velocity < region.lo_vel || velocity > region.hi_vel)
 					return;
+
 				matches.push_back({region_id, &region, owner.compute_base_increment(region, note)});
 				has_exclusive = has_exclusive || region.exclusive_class != 0;
 				has_one_shot = has_one_shot || region.loop_mode == LoopMode::OneShot;
 			};
+
 			if (const auto* candidates = owner.region_candidates(selected_bank, channel_state.program, note))
-				for (const auto id : *candidates) consider(id);
+				for (const auto id : *candidates)
+					consider(id);
 			else
-				for (size_t id = 0; id < render_regions.size(); ++id) consider(id);
+				for (size_t id = 0; id < render_regions.size(); ++id)
+					consider(id);
 		};
+
 		if (owner.all_regions_mode_)
 		{
 			matching_regions_scratch.clear();
@@ -1364,24 +1496,31 @@ struct CohortShardState
 		}
 
 		auto& cache = region_matches;
+
 		if (cache.bank != owner.soundfont_)
 		{
 			cache.clear();
 			cache.bank = owner.soundfont_;
 		}
+
 		const uint32_t preset = (uint32_t{selected_bank} << 16) | channel_state.program;
+
 		if (cache.channel_presets[channel] != preset || !cache.channel_tables[channel])
 		{
 			auto& table = cache.presets[preset];
 			if (table.empty())
 				table.resize(size_t{128} * 128);
+
 			cache.channel_tables[channel] = table.data();
 			cache.channel_presets[channel] = preset;
 		}
+
 		auto& entry = cache.channel_tables[channel][size_t{note} * 128 + velocity];
+
 		if (entry.begin == RegionMatchCache::unknown)
 		{
 			const size_t begin = cache.matches.size();
+
 			try
 			{
 				collect(cache.matches);
@@ -1391,11 +1530,13 @@ struct CohortShardState
 				cache.matches.resize(begin);
 				throw;
 			}
+
 			entry.count = static_cast<uint32_t>(cache.matches.size() - begin);
 			entry.has_exclusive = has_exclusive;
 			entry.has_one_shot = has_one_shot;
 			entry.begin = static_cast<uint32_t>(begin);
 		}
+
 		has_exclusive = entry.has_exclusive;
 		has_one_shot = entry.has_one_shot;
 		return {cache.matches.data() + entry.begin, entry.count};
@@ -1408,6 +1549,7 @@ struct CohortShardState
 			const SampleRegion* region = match.region;
 			if (region->exclusive_class == 0)
 				continue;
+
 			for (uint32_t index = 0; index < cohorts.size(); ++index)
 			{
 				auto& slot = cohorts[index];
@@ -1415,6 +1557,7 @@ struct CohortShardState
 					slot.cohort.region->exclusive_class != region->exclusive_class ||
 					slot.cohort.stage == CohortStage::Release)
 					continue;
+
 				if (!begin_release(owner, slot.cohort, 0.005f))
 					retire_cohort(index);
 				else
@@ -1429,6 +1572,7 @@ struct CohortShardState
 	{
 		if (count == 0 || velocity == 0 || !owner.soundfont_ || channel >= 16 || note >= 128)
 			return;
+
 		bool has_exclusive = false;
 		bool has_one_shot = false;
 		const std::span<const RegionMatch> matches = matching_regions(owner, channel, note,
@@ -1438,15 +1582,18 @@ struct CohortShardState
 			next_serial += count;
 			return;
 		}
+
 		// Layered onsets can steal each other, and analytic phase accumulation
 		// depends on addition order. Keep these MIDI messages individual.
 		const bool individual = count > 1 && (has_exclusive || has_one_shot || (midi_run &&
 			(matches.size() != 1 || owner.phase_settings().mode != PhaseMode::Coherent)));
 		const uint64_t batch_size = individual ? 1 : count;
+
 		for (; count != 0; count -= batch_size)
 		{
 			if (has_exclusive)
 				choke(owner, channel, matches);
+
 			start_batch(owner, channel, note, velocity, batch_size, matches, has_one_shot,
 				midi_run && !individual, has_onset_identity, onset_identity);
 		}
@@ -1456,10 +1603,13 @@ struct CohortShardState
 	{
 		if (channel >= 16 || note >= 128 || count == 0)
 			return;
+
 		auto& current = note_stacks[note_index(channel, note)];
 		if (!current)
 			return;
+
 		auto& stack = *current;
+
 		while (count != 0 && stack.search_end != 0)
 		{
 			auto& batch = stack.batches[stack.search_end - 1];
@@ -1470,6 +1620,7 @@ struct CohortShardState
 				stack.search_end = batch.previous_search_end;
 				continue;
 			}
+
 			if (batch.one_shot_blocking)
 			{
 				if (!batch.one_shot_release_applied)
@@ -1480,8 +1631,10 @@ struct CohortShardState
 					else
 						release_range(owner, stack, batch, batch.first_serial, 1);
 				}
+
 				break;
 			}
+
 			const uint64_t released = (std::min)(count, batch.held);
 			const uint64_t first_serial = batch.first_serial + batch.held - released;
 			batch.held -= released;
@@ -1489,10 +1642,12 @@ struct CohortShardState
 				batch.sustained += released;
 			else
 				release_range(owner, stack, batch, first_serial, released);
+
 			count -= released;
 			if (batch.held == 0)
 				stack.search_end = batch.previous_search_end;
 		}
+
 		stack.trim();
 		if (stack.batches.empty())
 			recycle_stack(current);
@@ -1507,11 +1662,14 @@ struct CohortShardState
 	{
 		if (channel >= 16)
 			return;
+
 		for (auto& current : channel_stacks(channel))
 		{
 			if (!current)
 				continue;
+
 			auto& stack = *current;
+
 			for (auto& batch : stack.batches)
 			{
 				if (batch.one_shot_release_pending)
@@ -1519,12 +1677,15 @@ struct CohortShardState
 					release_range(owner, stack, batch, batch.first_serial, 1);
 					batch.one_shot_release_pending = false;
 				}
+
 				if (batch.sustained == 0)
 					continue;
+
 				const uint64_t first_serial = batch.first_serial + batch.held;
 				release_range(owner, stack, batch, first_serial, batch.sustained);
 				batch.sustained = 0;
 			}
+
 			stack.trim();
 			if (stack.batches.empty())
 				recycle_stack(current);
@@ -1535,11 +1696,14 @@ struct CohortShardState
 	{
 		if (channel >= 16)
 			return;
+
 		for (auto& current : channel_stacks(channel))
 		{
 			if (!current)
 				continue;
+
 			auto& stack = *current;
+
 			for (auto& batch : stack.batches)
 			{
 				if (owner.channels_[channel].sustain_pedal)
@@ -1554,6 +1718,7 @@ struct CohortShardState
 						release_range(owner, stack, batch, batch.first_serial, count);
 				}
 			}
+
 			if (owner.channels_[channel].sustain_pedal)
 				stack.search_end = 0;
 			else
@@ -1565,17 +1730,22 @@ struct CohortShardState
 	{
 		if (channel >= 16)
 			return;
+
 		while (channel_heads[channel] != invalid_index)
 			retire_cohort(channel_heads[channel]);
+
 		std::erase_if(pending_fades, [channel](const FadeVoice& voice) {
 			return voice.cohort.channel == channel;
 		});
+
 		steal_fades[channel].first = 0;
 		std::fill(steal_fades[channel].audio.begin(), steal_fades[channel].audio.end(), 0.0f);
 		steal_fades[channel].remaining = 0;
+
 		for (auto& stack : channel_stacks(channel))
 			if (stack)
 				recycle_stack(stack);
+
 		onset_candidates[channel].reset();
 	}
 
@@ -1584,9 +1754,11 @@ struct CohortShardState
 	{
 		if (pan_changed)
 			++gain_versions[channel];
+
 		materialize_channel(owner, channel);
 		const float amplitude = owner.channel_amplitude(channel);
 		const uint32_t frames = owner.gain_ramp_frames();
+
 		for (uint32_t index = channel_heads[channel]; index != invalid_index;
 			index = steal_info[index].next)
 		{
@@ -1604,6 +1776,7 @@ struct CohortShardState
 				cohort.gain_l = base_gain * init.cosine;
 				cohort.gain_r = base_gain * init.sine;
 			}
+
 			steal_info[index].invalidate();
 			cohort.gain_ramp.set(from, {cohort.gain_l * amplitude, cohort.gain_r * amplitude}, frames);
 		}
@@ -1612,6 +1785,7 @@ struct CohortShardState
 	void update_channel_filters(SynthEngine& owner, uint8_t channel) noexcept
 	{
 		++filter_versions[channel];
+
 		for (uint32_t index = channel_heads[channel]; index != invalid_index;
 			index = steal_info[index].next)
 		{
@@ -1625,6 +1799,7 @@ struct CohortShardState
 	void update_channel_releases(SynthEngine& owner, uint8_t channel) noexcept
 	{
 		++release_versions[channel];
+
 		for (uint32_t index = channel_heads[channel]; index != invalid_index;
 			index = steal_info[index].next)
 		{
@@ -1641,29 +1816,35 @@ struct CohortShardState
 		const size_t thread_count = std::clamp(requested, size_t{1}, size_t{64});
 		if (thread_count == 1)
 			return;
+
 		try
 		{
 			auto state = std::make_unique<ParallelRenderState>();
 			state->workers.reserve(thread_count - 1);
+
 			for (size_t lane = 1; lane < thread_count; ++lane)
 				state->workers.emplace_back([this, shared = state.get(), lane] {
 					using Phase = ParallelRenderState::Phase;
 					auto& signal = shared->signals[lane].state;
 					uint64_t observed = signal.load(std::memory_order_acquire);
+
 					for (;;)
 					{
 						if (observed == ParallelRenderState::stop)
 							return;
+
 						if ((observed & 3) != Phase::Requested)
 						{
 							observed = wait_for_change(signal, observed);
 							continue;
 						}
+
 						// Losing this exchange means the owner withdrew the request.
 						const uint64_t epoch = observed - Phase::Requested;
 						if (!signal.compare_exchange_strong(observed, epoch + Phase::Running,
 							std::memory_order_acq_rel, std::memory_order_acquire))
 							continue;
+
 						render_chunks(*shared);
 						observed = epoch + Phase::Done;
 						signal.store(observed, std::memory_order_release);
@@ -1672,6 +1853,7 @@ struct CohortShardState
 				});
 			if (!steal_fades.front().audio.empty())
 				reserve_parallel_fades(*state, steal_fades.front().audio.size());
+
 			parallel_render = std::move(state);
 		}
 		catch (...)
@@ -1690,13 +1872,16 @@ struct CohortShardState
 		using Phase = ParallelRenderState::Phase;
 		state.next_chunk.store(0, std::memory_order_relaxed);
 		state.epoch += ParallelRenderState::epoch_step;
+
 		for (size_t lane = 1; lane < participants; ++lane)
 		{
 			auto& signal = state.signals[lane].state;
 			signal.store(state.epoch + Phase::Requested, std::memory_order_release);
 			signal.notify_one();
 		}
+
 		render_chunks(state);
+
 		for (size_t lane = 1; lane < participants; ++lane)
 		{
 			auto& signal = state.signals[lane].state;
@@ -1704,6 +1889,7 @@ struct CohortShardState
 			if (signal.compare_exchange_strong(observed, state.epoch + Phase::Idle,
 				std::memory_order_acq_rel, std::memory_order_acquire))
 				continue;
+
 			while (observed != state.epoch + Phase::Done)
 				observed = wait_for_change(signal, observed);
 		}
@@ -1714,13 +1900,16 @@ struct CohortShardState
 	{
 		const detail::ScopedNoDenormals no_denormals;
 		const size_t samples = static_cast<size_t>(state.frames) * 2;
+
 		for (;;)
 		{
 			const size_t chunk = state.next_chunk.fetch_add(1, std::memory_order_relaxed);
 			if (chunk >= state.chunk_count)
 				return;
+
 			const uint32_t begin = static_cast<uint32_t>(state.chunk_begin(chunk));
 			const uint32_t end = static_cast<uint32_t>(state.chunk_begin(chunk + 1));
+
 			if (state.rendering_fades)
 			{
 				for (auto i = begin; i < end; ++i)
@@ -1731,18 +1920,24 @@ struct CohortShardState
 					render_voice<true>(*state.owner, voice.cohort, audio, state.frames,
 						voice.increment, voice.amplitude);
 				}
+
 				continue;
 			}
+
 			uint32_t first = begin;
+
 			while (first < end && !cohorts[first].occupied)
 				++first;
+
 			auto& result = state.chunks[chunk];
 			result.retired = 0;
 			result.mixed = first != end;
 			if (!result.mixed)
 				continue;
+
 			float* audio = state.audio.data() + chunk * state.stride;
 			std::fill_n(audio, samples, 0.0f);
+
 			// A chunk can retire at most its own slots, so its list lives in them.
 			RetiredList retired{state.retired.data() + begin};
 			render_range(*state.owner, audio, state.frames, first, end, &retired);
@@ -1771,6 +1966,7 @@ struct CohortShardState
 		const __m128 gain_l = _mm_set1_ps(cohort.gain_l);
 		const __m128 gain_r = _mm_set1_ps(cohort.gain_r);
 		const __m128 amp = _mm_set1_ps(amplitude);
+
 		// Each instantiation uses only its own source weights.
 		[[maybe_unused]] const __m128d count = _mm_set1_pd(static_cast<double>(phase.coherent_count()));
 		[[maybe_unused]] const __m128d cosine_l = _mm_set1_pd(phase.cosine_left);
@@ -1797,11 +1993,13 @@ struct CohortShardState
 				return rotated_sum(x, q, count, right ? cosine_r : cosine_l,
 					right ? sine_r : sine_l);
 		};
+
 		auto interpolate = [](__m128 first, __m128 second, __m128 fraction) {
 			return _mm_add_ps(first, _mm_mul_ps(_mm_sub_ps(second, first), fraction));
 		};
 
 		uint32_t frame = 0;
+
 		for (; frames - frame >= 4; frame += 4)
 		{
 			const double p0 = cohort.pos;
@@ -1809,20 +2007,26 @@ struct CohortShardState
 			const double p2 = p1 + increment;
 			const double p3 = p2 + increment;
 			const double p4 = p3 + increment;
-			if (!(p0 >= 0.0 && p3 < end - 1.0 && p4 < end)) break;
+			if (!(p0 >= 0.0 && p3 < end - 1.0 && p4 < end))
+				break;
+
 			const uint32_t i0 = static_cast<uint32_t>(p0);
 			const uint32_t i1 = static_cast<uint32_t>(p1);
 			const uint32_t i2 = static_cast<uint32_t>(p2);
 			const uint32_t i3 = static_cast<uint32_t>(p3);
 			if constexpr (analytic)
-				if (i0 < protect) break;
+				if (i0 < protect)
+					break;
+
 			// A gain ramp that ends inside these frames finishes on the scalar path.
 			auto& gain_ramp = cohort.gain_ramp;
-			if (gain_ramp.active() && gain_ramp.remaining < 4) break;
+			if (gain_ramp.active() && gain_ramp.remaining < 4)
+				break;
 
 			// Envelope values in per-frame order. A release that would end inside
 			// these frames stays scalar so the cohort retires on its exact frame.
 			__m128 envelope;
+
 			switch (cohort.stage)
 			{
 			case CohortStage::Sustain:
@@ -1833,12 +2037,14 @@ struct CohortShardState
 			{
 				if (cohort.finish_attack)
 					return frame;
+
 				const float e0 = cohort.env * cohort.release_coefficient;
 				const float e1 = e0 * cohort.release_coefficient;
 				const float e2 = e1 * cohort.release_coefficient;
 				const float e3 = e2 * cohort.release_coefficient;
 				if (!(e0 > 1.0e-5f && e1 > 1.0e-5f && e2 > 1.0e-5f && e3 > 1.0e-5f))
 					return frame;
+
 				cohort.env = e3;
 				envelope = _mm_setr_ps(e0, e1, e2, e3);
 				break;
@@ -1861,6 +2067,7 @@ struct CohortShardState
 				static_cast<float>(p1 - i1), static_cast<float>(p2 - i2),
 				static_cast<float>(p3 - i3));
 			__m128 first_l, second_l, first_r, second_r;
+
 			if constexpr (Stereo && !Planar)
 			{
 				// One 64-bit load per frame holds L/R at i and i + 1.
@@ -1884,14 +2091,17 @@ struct CohortShardState
 						load_pcm_pair(right + i2), load_pcm_pair(right + i3)), first_r, second_r);
 				}
 			}
+
 			__m128i quadrature_first_l{}, quadrature_second_l{};
 			__m128i quadrature_first_r{}, quadrature_second_r{};
+
 			if constexpr (analytic)
 			{
 				load_adjacent(quadrature_l, i0, i1, i2, i3, quadrature_first_l, quadrature_second_l);
 				if constexpr (Stereo)
 					load_adjacent(quadrature_r, i0, i1, i2, i3, quadrature_first_r, quadrature_second_r);
 			}
+
 			const __m128 sample_l = interpolate(
 				source(first_l, _mm_castsi128_ps(quadrature_first_l), false),
 				source(second_l, _mm_castsi128_ps(quadrature_second_l), false), fraction);
@@ -1901,16 +2111,19 @@ struct CohortShardState
 					source(first_r, _mm_castsi128_ps(quadrature_first_r), true),
 					source(second_r, _mm_castsi128_ps(quadrature_second_r), true), fraction);
 			__m128 left, right;
+
 			if (gain_ramp.active())
 			{
 				alignas(16) float ramp_l[4];
 				alignas(16) float ramp_r[4];
+
 				for (size_t lane = 0; lane < 4; ++lane)
 				{
 					ramp_l[lane] = gain_ramp.current[0];
 					ramp_r[lane] = gain_ramp.current[1];
 					gain_ramp.advance();
 				}
+
 				left = _mm_mul_ps(_mm_mul_ps(sample_l, envelope), _mm_load_ps(ramp_l));
 				right = _mm_mul_ps(_mm_mul_ps(sample_r, envelope), _mm_load_ps(ramp_r));
 			}
@@ -1919,6 +2132,7 @@ struct CohortShardState
 				left = _mm_mul_ps(_mm_mul_ps(_mm_mul_ps(sample_l, envelope), gain_l), amp);
 				right = _mm_mul_ps(_mm_mul_ps(_mm_mul_ps(sample_r, envelope), gain_r), amp);
 			}
+
 			float* destination = out + static_cast<size_t>(frame) * 2;
 			_mm_storeu_ps(destination, _mm_add_ps(_mm_loadu_ps(destination),
 				_mm_unpacklo_ps(left, right)));
@@ -1926,6 +2140,7 @@ struct CohortShardState
 				_mm_unpackhi_ps(left, right)));
 			cohort.pos = p4;
 		}
+
 		return frame;
 	}
 
@@ -1940,6 +2155,7 @@ struct CohortShardState
 		auto& filter = cohort.filter;
 		if (!filter.active())
 			return 0;
+
 		const auto& region = *cohort.region;
 		auto& phase = cohort.phase;
 		const double end = valid_loop ? region.loop_end : region.pcm_len;
@@ -1949,6 +2165,7 @@ struct CohortShardState
 		const __m128d count = _mm_set1_pd(static_cast<double>(phase.coherent_count()));
 		[[maybe_unused]] const __m128d cosine = _mm_setr_pd(phase.cosine_left, phase.cosine_right);
 		[[maybe_unused]] const __m128d sine = _mm_setr_pd(phase.sine_left, phase.sine_right);
+
 		// Lanes: original left, original right, quadrature left, quadrature right.
 		__m128 z1 = _mm_setr_ps(phase.original_filter.z1[0], phase.original_filter.z1[1],
 			phase.quadrature_filter.z1[0], phase.quadrature_filter.z1[1]);
@@ -1962,18 +2179,22 @@ struct CohortShardState
 			a2 = _mm_set1_ps(filter.current.a2);
 			mix = _mm_set1_ps(filter.mix);
 		};
+
 		load_coefficients();
 
 		uint32_t frame = 0;
+
 		for (; frame < frames; ++frame)
 		{
 			const double position = cohort.pos;
 			const double next = position + increment;
 			if (!(position >= 0.0 && position < end - 1.0 && next < end))
 				break;
+
 			if (cohort.stage == CohortStage::Off || (cohort.stage == CohortStage::Release &&
 				!cohort.finish_attack && !(cohort.env * cohort.release_coefficient > 1.0e-5f)))
 				break;
+
 			const float envelope = advance_envelope(owner.sample_rate_, cohort);
 			const uint32_t index = static_cast<uint32_t>(position);
 			const float fraction = static_cast<float>(position - index);
@@ -1990,9 +2211,11 @@ struct CohortShardState
 				const __m128i pair = _mm_cvtsi32_si128(load_pcm_pair(region.pcm + index));
 				pcm16 = _mm_unpacklo_epi16(pair, pair);
 			}
+
 			const __m128 pcm = _mm_mul_ps(scale,
 				_mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpacklo_epi16(pcm16, pcm16), 16)));
 			__m128 quadrature = _mm_setzero_ps();
+
 			if constexpr (Analytic)
 			{
 				const __m128 left = _mm_castsi128_ps(load_low_64(phase.quadrature_left + index));
@@ -2000,6 +2223,7 @@ struct CohortShardState
 					? _mm_castsi128_ps(load_low_64(phase.quadrature_right + index)) : left;
 				quadrature = _mm_unpacklo_ps(left, right);
 			}
+
 			const __m128 first = _mm_movelh_ps(pcm, quadrature);
 			const __m128 second = _mm_movehl_ps(quadrature, pcm);
 			const __m128 input = _mm_mul_ps(_mm_add_ps(first, _mm_mul_ps(_mm_sub_ps(second, first),
@@ -2015,6 +2239,7 @@ struct CohortShardState
 				result = _mm_add_pd(result, _mm_sub_pd(_mm_mul_pd(original, cosine),
 					_mm_mul_pd(_mm_cvtps_pd(_mm_movehl_ps(filtered, filtered)), sine)));
 			__m128 mixed = _mm_cvtpd_ps(result);
+
 			if (cohort.gain_ramp.active())
 			{
 				mixed = _mm_mul_ps(mixed, _mm_setr_ps(cohort.gain_ramp.current[0],
@@ -2023,19 +2248,23 @@ struct CohortShardState
 			}
 			else
 				mixed = _mm_mul_ps(_mm_mul_ps(mixed, gain), amp);
+
 			float* destination = out + static_cast<size_t>(frame) * 2;
 			_mm_storel_epi64(reinterpret_cast<__m128i*>(destination), _mm_castps_si128(
 				_mm_add_ps(_mm_castsi128_ps(load_low_64(destination)), mixed)));
 			cohort.pos = next;
+
 			if (filter.remaining != 0)
 			{
 				filter.advance();
+
 				// A finished bypass ramp continues on the unfiltered path.
 				if (!filter.active())
 				{
 					++frame;
 					break;
 				}
+
 				load_coefficients();
 			}
 		}
@@ -2046,11 +2275,13 @@ struct CohortShardState
 		_mm_store_ps(history2, z2);
 		phase.original_filter.z1 = {history1[0], history1[1]};
 		phase.original_filter.z2 = {history2[0], history2[1]};
+
 		if constexpr (Analytic)
 		{
 			phase.quadrature_filter.z1 = {history1[2], history1[3]};
 			phase.quadrature_filter.z2 = {history2[2], history2[3]};
 		}
+
 		return frame;
 	}
 
@@ -2064,10 +2295,13 @@ struct CohortShardState
 		if constexpr (Source == VectorSource::CoherentSum || Source == VectorSource::AnalyticSum)
 			if (use_avx2 && frames >= 16 && !gain_ramp)
 				return detail::avx2_kernel(Source, region);
+
 		if (region.channels != 2)
 			return &render_vector_frames<Source, false, false>;
+
 		if (region.pcm_right)
 			return &render_vector_frames<Source, true, true>;
+
 		return &render_vector_frames<Source, true, false>;
 	}
 
@@ -2076,8 +2310,10 @@ struct CohortShardState
 	{
 		if (region.channels != 2)
 			return &render_filtered_frames<Analytic, false, false>;
+
 		if (region.pcm_right)
 			return &render_filtered_frames<Analytic, true, true>;
+
 		return &render_filtered_frames<Analytic, true, false>;
 	}
 
@@ -2088,18 +2324,24 @@ struct CohortShardState
 		const auto& region = *cohort.region;
 		if (!cohort.loop_dir_fwd || region.loop_mode == LoopMode::PingPong)
 			return nullptr;
+
 		const bool ramp = cohort.gain_ramp.active();
 		const auto& phase = cohort.phase;
+
 		if (cohort.filter.active())
 		{
 			if (phase.transformed_count == 0)
 				return filtered_kernel<false>(region);
+
 			if (phase.attack_window() || !phase.quadrature_left || !phase.quadrature_right)
 				return nullptr;
+
 			return filtered_kernel<true>(region);
 		}
+
 		if (cohort.filter.remaining != 0)
 			return nullptr;
+
 		if (phase.transformed_count == 0)
 			return phase.coherent_count() == 1 ? layout_kernel<VectorSource::Coherent>(region, frames, ramp)
 				: layout_kernel<VectorSource::CoherentSum>(region, frames, ramp);
@@ -2109,11 +2351,14 @@ struct CohortShardState
 			if (single.kind != PhaseVoiceState::Kind::Analytic ||
 				!single.quadrature_left || !single.quadrature_right)
 				return nullptr;
+
 			start = single.protected_frames();
 			return layout_kernel<VectorSource::AnalyticSingle>(region, frames, ramp);
 		}
+
 		if (!phase.quadrature_left || !phase.quadrature_right)
 			return nullptr;
+
 		start = phase.protected_frames();
 		return layout_kernel<VectorSource::AnalyticSum>(region, frames, ramp);
 	}
@@ -2137,22 +2382,27 @@ struct CohortShardState
 		const auto& rb = *second.region;
 		if (ra.channels != 2 || !ra.pcm_right || rb.channels != 2 || !rb.pcm_right)
 			return false;
+
 		if (!first.filter.active() || !second.filter.active() ||
 			first.filter.remaining != 0 || second.filter.remaining != 0 ||
 			first.gain_ramp.active() || second.gain_ramp.active())
 			return false;
+
 		if (!first.loop_dir_fwd || !second.loop_dir_fwd ||
 			ra.loop_mode == LoopMode::PingPong || rb.loop_mode == LoopMode::PingPong)
 			return false;
+
 		const bool analytic_a = first.phase.transformed_count != 0;
 		const bool analytic_b = second.phase.transformed_count != 0;
 		if (analytic_a != analytic_b)
 			return false;
+
 		if (analytic_a &&
 			(first.phase.attack_window() || second.phase.attack_window() ||
 				!first.phase.quadrature_left || !first.phase.quadrature_right ||
 				!second.phase.quadrature_left || !second.phase.quadrature_right))
 			return false;
+
 		return true;
 	}
 
@@ -2166,6 +2416,7 @@ struct CohortShardState
 			auto& voice = slot.cohort;
 			if (!slot.occupied || !voice.region)
 				continue;
+
 			if constexpr (Vectorize)
 			{
 				if (!SingleFrame && use_avx2 && frames >= 4 && index + 1 < end)
@@ -2208,24 +2459,32 @@ struct CohortShardState
 								increment_b, amplitude_b);
 							if (!first_alive)
 							{
-								if (retired) retired->push_back(index);
-								else retire_cohort(index);
+								if (retired)
+									retired->push_back(index);
+								else
+									retire_cohort(index);
 							}
+
 							if (!second_alive)
 							{
-								if (retired) retired->push_back(index + 1);
-								else retire_cohort(index + 1);
+								if (retired)
+									retired->push_back(index + 1);
+								else
+									retire_cohort(index + 1);
 							}
 						}
+
 						++index;
 						continue;
 					}
 				}
 			}
+
 			const double increment = voice.base_inc * owner.channels_[voice.channel].pitch_bend_ratio;
 			if (render_voice<Vectorize, SingleFrame>(owner, voice, out, frames, increment,
 				owner.channel_amplitude(voice.channel)))
 				continue;
+
 			if (retired)
 				retired->push_back(index);
 			else
@@ -2246,6 +2505,7 @@ struct CohortShardState
 			region.loop_end <= region.pcm_len && region.loop_end - region.loop_start >= 2;
 		const bool coherent_phase = cohort.phase.transformed_count == 0;
 		const double coherent_count = static_cast<double>(cohort.phase.coherent_count());
+
 		// Ping-pong playback, protected attacks, and loop/sample boundaries
 		// use the general kernel.
 #if defined(_M_X64) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
@@ -2261,11 +2521,13 @@ struct CohortShardState
 			{
 				frame += vector_kernel(owner, cohort, out + static_cast<size_t>(frame) * 2,
 					frames - frame, increment, valid_loop, amplitude);
-				if (frame == frames) break;
+				if (frame == frames)
+					break;
 			}
 #endif
 			if (cohort.pos < 0.0 || cohort.pos >= region.pcm_len)
 				return false;
+
 			const float envelope = advance_envelope(owner.sample_rate_, cohort);
 			if (cohort.stage == CohortStage::Off)
 				return false;
@@ -2274,6 +2536,7 @@ struct CohortShardState
 			uint32_t index1 = (std::min)(index0 + 1, region.pcm_len - 1);
 			if (valid_loop && cohort.loop_dir_fwd && index1 >= region.loop_end)
 				index1 = region.loop_start;
+
 			const float fraction = static_cast<float>(cohort.pos - index0);
 			const size_t offset0 = region.pcm_right ? index0 :
 				static_cast<size_t>(index0) * region.channels;
@@ -2287,6 +2550,7 @@ struct CohortShardState
 				region.pcm_right[index1] : region.pcm[offset1 + 1]) : original_l1;
 			float filtered_l;
 			float filtered_r;
+
 			if (cohort.filter.active())
 			{
 				const auto filtered = cohort.phase.filtered_sample({original_l0, original_r0},
@@ -2304,6 +2568,7 @@ struct CohortShardState
 					: cohort.phase.sample(original_l1, index1, false);
 				const float sample_l = source_l0 + (source_l1 - source_l0) * fraction;
 				float sample_r = sample_l;
+
 				if (region.channels == 2)
 				{
 					const float source_r0 = coherent_phase
@@ -2314,10 +2579,13 @@ struct CohortShardState
 						: cohort.phase.sample(original_r1, index1, true);
 					sample_r = source_r0 + (source_r1 - source_r0) * fraction;
 				}
+
 				filtered_l = sample_l * envelope;
 				filtered_r = sample_r * envelope;
 			}
+
 			cohort.filter.advance();
+
 			if (cohort.gain_ramp.active())
 			{
 				out[static_cast<size_t>(frame) * 2] += filtered_l * cohort.gain_ramp.current[0];
@@ -2343,13 +2611,16 @@ struct CohortShardState
 				const double span = static_cast<double>(region.loop_end - 1) - start;
 				const double period = span * 2.0;
 				double phase = std::fmod(cohort.pos - start, period);
-				if (phase < 0.0) phase += period;
+				if (phase < 0.0)
+					phase += period;
+
 				cohort.loop_dir_fwd = phase <= span;
 				cohort.pos = start + (cohort.loop_dir_fwd ? phase : period - phase);
 			}
 			else if (!valid_loop && cohort.pos >= region.pcm_len)
 				return false;
 		}
+
 		return true;
 	}
 
@@ -2358,11 +2629,14 @@ struct CohortShardState
 		if (!parallel_render ||
 			active_cohort_count < ParallelRenderState::minimum_chunk_slots * 2)
 			return false;
+
 		const uint64_t work = static_cast<uint64_t>(active_cohort_count) * frames;
 		if (work < ParallelRenderState::work_per_participant)
 			return false;
+
 		auto& state = *parallel_render;
 		const size_t samples = static_cast<size_t>(frames) * 2;
+
 		try
 		{
 			state.prepare_buffers(cohorts.size(), samples);
@@ -2374,6 +2648,7 @@ struct CohortShardState
 
 		state.owner = &owner;
 		state.frames = frames;
+
 		// Short event intervals wake only as many workers as they can keep busy.
 		const size_t participants = static_cast<size_t>((std::min)({
 			uint64_t{state.lanes()}, uint64_t{state.chunk_count},
@@ -2381,15 +2656,19 @@ struct CohortShardState
 		run_workers(state, participants);
 
 		std::fill(out, out + samples, 0.0f);
+
 		for (size_t chunk = 0; chunk < state.chunk_count; ++chunk)
 			if (state.chunks[chunk].mixed)
 				add_mix_buffer(out, state.audio.data() + chunk * state.stride, samples);
+
 		for (size_t chunk = 0; chunk < state.chunk_count; ++chunk)
 		{
 			const uint32_t* retired = state.retired.data() + state.chunk_begin(chunk);
+
 			for (uint32_t index = 0; index < state.chunks[chunk].retired; ++index)
 				retire_cohort(retired[index]);
 		}
+
 		++shard_stats.parallel_render_calls;
 		shard_stats.parallel_rendered_frames += frames;
 		return true;
@@ -2401,13 +2680,18 @@ struct CohortShardState
 		// publishing slot ranges to render workers.
 		for (uint8_t channel = 0; channel < 16; ++channel)
 			materialize_channel(owner, channel);
-		for (auto& candidates : onset_candidates) candidates.reset();
+
+		for (auto& candidates : onset_candidates)
+			candidates.reset();
+
 		flush_stolen_voices(owner);
+
 		if (!render_parallel(owner, out, frames))
 		{
 			std::fill(out, out + static_cast<size_t>(frames) * 2, 0.0f);
 			render_range(owner, out, frames, 0, static_cast<uint32_t>(cohorts.size()), nullptr);
 		}
+
 		render_steal_fades(out, frames);
 	}
 
@@ -2415,16 +2699,21 @@ struct CohortShardState
 	{
 		// Reserve, do not resize: unused slots must not affect iteration/stealing order.
 		const size_t capacity = maximum_cohorts;
-		if (capacity != 0) reserve_steal_fades(owner);
+		if (capacity != 0)
+			reserve_steal_fades(owner);
+
 		cohorts.reserve(capacity);
 		steal_info.reserve(capacity);
+
 		for (auto& stack : stack_storage)
 		{
 			stack.batches.reserve(capacity / note_stacks.size());
 			stack.links.reserve(capacity / note_stacks.size());
 		}
+
 		for (auto& candidates : onset_candidates)
 			candidates.reserve(capacity / onset_candidates.size());
+
 		matching_regions_scratch.reserve(region_count);
 		if (parallel_render)
 			parallel_render->prepare_buffers(capacity, size_t{maximum_block_frames} * 2);
@@ -2433,12 +2722,14 @@ struct CohortShardState
 	void clear() noexcept
 	{
 		pending_fades.clear();
+
 		for (auto& fade : steal_fades)
 		{
 			std::fill(fade.audio.begin(), fade.audio.end(), 0.0f);
 			fade.first = 0;
 			fade.remaining = 0;
 		}
+
 		cohorts.clear();
 		steal_info.clear();
 		first_free = invalid_index;
@@ -2446,7 +2737,10 @@ struct CohortShardState
 		steal_cursors.fill(invalid_index);
 		note_heads.fill(invalid_index);
 		reset_note_stacks();
-		for (auto& candidates : onset_candidates) candidates.reset();
+
+		for (auto& candidates : onset_candidates)
+			candidates.reset();
+
 		region_matches.clear();
 		init_bank = nullptr;
 		init_all_regions = false;
@@ -2474,6 +2768,7 @@ struct CohortEngineState
 		std::vector<NoteRun> queue;
 		std::vector<float> audio;
 	};
+
 	enum Phase : uint64_t { Idle, Requested, Running, Done };
 	static constexpr uint64_t epoch_step = 4;
 	static constexpr uint64_t stop = (std::numeric_limits<uint64_t>::max)();
@@ -2487,6 +2782,7 @@ struct CohortEngineState
 		std::atomic<uint64_t> state{0};
 		std::atomic<uint8_t> parked{0};
 	};
+
 	alignas(64) std::atomic<uint8_t> owner_waiting{0};
 	std::array<Signal, 64> signals;
 #ifdef _MSC_VER
@@ -2504,8 +2800,16 @@ struct CohortEngineState
 	bool parallel_dispatch_requested = false;
 	uint64_t pending_messages = 0;
 
-	CohortEngineState() { rebuild_shards(1); }
-	~CohortEngineState() { stop_workers(); }
+	CohortEngineState()
+	{
+		rebuild_shards(1);
+	}
+
+	~CohortEngineState()
+	{
+		stop_workers();
+	}
+
 	CohortEngineState(const CohortEngineState&) = delete;
 	CohortEngineState& operator=(const CohortEngineState&) = delete;
 
@@ -2521,6 +2825,7 @@ struct CohortEngineState
 			signals[lane].state.store(stop, std::memory_order_release);
 			signals[lane].state.notify_one();
 		}
+
 		workers.clear();
 	}
 
@@ -2530,18 +2835,21 @@ struct CohortEngineState
 		shards.clear();
 		pending_messages = 0;
 		shards.resize(count);
+
 		for (auto& shard : shards)
 		{
 			shard.state = std::make_unique<CohortShardState>();
 			shard.state->maximum_cohorts = maximum_cohorts;
 			shard.state->set_render_threads(count == 1 ? requested_threads : 1);
 		}
+
 		for (uint32_t key = 0; key < key_shard.size(); ++key)
 		{
 			uint32_t hash = key * 0x9e3779b1u;
 			hash ^= hash >> 16;
 			key_shard[key] = static_cast<uint8_t>(hash % count);
 		}
+
 		start_workers();
 	}
 
@@ -2549,16 +2857,20 @@ struct CohortEngineState
 	{
 		if (shards.size() <= 1)
 			return;
+
 		epoch = 0;
 		owner_waiting.store(0, std::memory_order_relaxed);
+
 		for (size_t lane = 1; lane < shards.size() && lane < signals.size(); ++lane)
 		{
 			signals[lane].state.store(0, std::memory_order_relaxed);
 			signals[lane].parked.store(0, std::memory_order_relaxed);
 		}
+
 		try
 		{
 			workers.reserve(shards.size() - 1);
+
 			for (size_t lane = 1; lane < shards.size(); ++lane)
 			{
 				workers.emplace_back([this, lane] { worker_loop(lane); });
@@ -2574,16 +2886,20 @@ struct CohortEngineState
 	{
 		auto& signal = signals[lane];
 		uint64_t observed = signal.state.load(std::memory_order_acquire);
+
 		for (;;)
 		{
 			if (observed == stop)
 				return;
+
 			while ((observed & 3) != Phase::Requested)
 			{
 				uint64_t current = observed;
+
 				for (unsigned spin = 0; spin < 4096 && current == observed; ++spin)
 				{
 					current = signal.state.load(std::memory_order_acquire);
+
 					if (current == observed)
 					{
 #if defined(_M_X64) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
@@ -2591,25 +2907,32 @@ struct CohortEngineState
 #endif
 					}
 				}
+
 				if (current != observed)
 				{
 					observed = current;
 					if (observed == stop)
 						return;
+
 					continue;
 				}
+
 				signal.parked.store(1, std::memory_order_seq_cst);
+
 				for (;;)
 				{
 					observed = signal.state.load(std::memory_order_seq_cst);
 					if (observed != current || observed == stop)
 						break;
+
 					signal.state.wait(current, std::memory_order_seq_cst);
 				}
+
 				signal.parked.store(0, std::memory_order_seq_cst);
 				if (observed == stop)
 					return;
 			}
+
 			const uint64_t job_epoch = observed - Phase::Requested;
 			if (!signal.state.compare_exchange_strong(observed, job_epoch + Phase::Running,
 				std::memory_order_acq_rel, std::memory_order_acquire))
@@ -2617,6 +2940,7 @@ struct CohortEngineState
 				observed = signal.state.load(std::memory_order_acquire);
 				continue;
 			}
+
 			run_lane(lane);
 			observed = job_epoch + Phase::Done;
 			signal.state.store(observed, std::memory_order_seq_cst);
@@ -2631,6 +2955,7 @@ struct CohortEngineState
 		const uint8_t channel = status & 0x0f;
 		const uint8_t note = static_cast<uint8_t>((run.message >> 8) & 0x7f);
 		const uint8_t velocity = static_cast<uint8_t>((run.message >> 16) & 0x7f);
+
 		try
 		{
 			if ((status & 0xf0) == 0x90 && velocity != 0)
@@ -2639,12 +2964,15 @@ struct CohortEngineState
 			else
 				shard.state->note_off_batch(owner, channel, note, run.count);
 		}
-		catch (...) {}
+		catch (...)
+		{
+		}
 	}
 
 	void run_lane(size_t lane) noexcept
 	{
 		auto& shard = shards[lane];
+
 		try
 		{
 			if (job_render)
@@ -2652,10 +2980,13 @@ struct CohortEngineState
 				shard.state->render_audio(*job_owner, shard.audio.data(), job_frames);
 				return;
 			}
+
 			for (const auto& run : shard.queue)
 				apply_run(shard, *job_owner, run);
 		}
-		catch (...) {}
+		catch (...)
+		{
+		}
 	}
 
 	void wait_workers(const std::array<bool, 64>& active) noexcept
@@ -2664,25 +2995,36 @@ struct CohortEngineState
 		{
 			if (!active[lane])
 				continue;
+
 			auto& signal = signals[lane].state;
 			const uint64_t done = epoch + Phase::Done;
 			uint64_t observed = signal.load(std::memory_order_acquire);
 			if (observed == done)
 				continue;
+
 			bool completed = false;
+
 			for (unsigned spin = 0; spin < 4096; ++spin)
 			{
 				observed = signal.load(std::memory_order_acquire);
-				if (observed == done) { completed = true; break; }
+
+				if (observed == done)
+				{
+					completed = true;
+					break;
+				}
 #if defined(_M_X64) || defined(__SSE2__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 				_mm_pause();
 #endif
 			}
+
 			if (!completed)
 			{
 				owner_waiting.store(1, std::memory_order_seq_cst);
+
 				while ((observed = signal.load(std::memory_order_seq_cst)) != done)
 					signal.wait(observed, std::memory_order_seq_cst);
+
 				owner_waiting.store(0, std::memory_order_seq_cst);
 			}
 		}
@@ -2691,6 +3033,7 @@ struct CohortEngineState
 	void merge_stats(SynthEngine& owner) noexcept
 	{
 		auto& out = owner.stats_;
+
 		for (auto& shard : shards)
 		{
 			auto& in = shard.state->shard_stats;
@@ -2718,6 +3061,7 @@ struct CohortEngineState
 				in.maximum_cohort_multiplicity);
 			in = {};
 		}
+
 		const uint64_t onset_cohorts = out.logical_voices_started - out.logical_voices_merged;
 		out.average_cohort_multiplicity = onset_cohorts == 0 ? 0.0 :
 			static_cast<double>(out.logical_voices_started) / static_cast<double>(onset_cohorts);
@@ -2727,6 +3071,7 @@ struct CohortEngineState
 	{
 		if (channel < 16 && note < 128)
 			return key_shard[(uint32_t{channel} << 7) | note];
+
 		return 0;
 	}
 
@@ -2750,6 +3095,7 @@ struct CohortEngineState
 	{
 		if (parallel_dispatch_requested == enabled)
 			return;
+
 		parallel_dispatch_requested = enabled;
 		const size_t desired = desired_shard_count();
 		if (shards.size() != desired)
@@ -2760,35 +3106,46 @@ struct CohortEngineState
 	{
 		return parallel_dispatch_requested && maximum_cohorts == 0;
 	}
-	bool have_workers() const noexcept { return shards.size() > 1 && !workers.empty(); }
+
+	bool have_workers() const noexcept
+	{
+		return shards.size() > 1 && !workers.empty();
+	}
 
 	size_t render_threads() const noexcept
 	{
 		if (shards.empty())
 			return 1;
+
 		if (shards.size() > 1)
 			return shards.size();
+
 		return shards[0].state->render_threads();
 	}
 
 	void reserve_playback(SynthEngine& owner, uint32_t maximum_block_frames, size_t region_count)
 	{
 		const size_t samples = static_cast<size_t>(maximum_block_frames) * 2;
+
 		for (auto& shard : shards)
 		{
 			shard.state->reserve_playback(owner, maximum_block_frames, region_count);
+
 			try
 			{
 				if (shard.audio.size() < samples)
 					shard.audio.resize(samples);
 			}
-			catch (...) {}
+			catch (...)
+			{
+			}
 		}
 	}
 
 	void clear() noexcept
 	{
 		pending_messages = 0;
+
 		for (auto& shard : shards)
 		{
 			shard.state->clear();
@@ -2801,12 +3158,17 @@ struct CohortEngineState
 	{
 		if (shards.empty())
 			return;
+
 		const size_t lane = shard_index(channel, note);
+
 		try
 		{
 			shards[lane].state->note_on_batch(owner, channel, note, velocity, count, midi_run);
 		}
-		catch (...) {}
+		catch (...)
+		{
+		}
+
 		merge_stats(owner);
 	}
 
@@ -2815,12 +3177,17 @@ struct CohortEngineState
 	{
 		if (shards.empty())
 			return;
+
 		const size_t lane = shard_index(channel, note);
+
 		try
 		{
 			shards[lane].state->note_off_batch(owner, channel, note, count);
 		}
-		catch (...) {}
+		catch (...)
+		{
+		}
+
 		merge_stats(owner);
 	}
 
@@ -2828,10 +3195,12 @@ struct CohortEngineState
 	{
 		if (shards.empty() || run.count == 0)
 			return;
+
 		const uint8_t status = static_cast<uint8_t>(run.message & 0xff);
 		const uint8_t channel = status & 0x0f;
 		const uint8_t note = static_cast<uint8_t>((run.message >> 8) & 0x7f);
 		const size_t lane = shard_index(channel, note);
+
 		try
 		{
 			shards[lane].queue.push_back(run);
@@ -2849,7 +3218,9 @@ struct CohortEngineState
 	{
 		if (shards.empty() || pending_messages == 0)
 			return;
+
 		bool any = false;
+
 		for (const auto& shard : shards)
 			if (!shard.queue.empty())
 			{
@@ -2861,6 +3232,7 @@ struct CohortEngineState
 			pending_messages = 0;
 			return;
 		}
+
 		const bool use_workers = have_workers() &&
 			pending_messages >= parallel_dispatch_min_messages;
 		if (!use_workers)
@@ -2869,33 +3241,42 @@ struct CohortEngineState
 			{
 				for (const auto& run : shard.queue)
 					apply_run(shard, owner, run);
+
 				shard.queue.clear();
 			}
+
 			pending_messages = 0;
 			merge_stats(owner);
 			return;
 		}
+
 		job_owner = &owner;
 		job_frames = 0;
 		job_render = false;
 		epoch += epoch_step;
 		std::array<bool, 64> active{};
+
 		for (size_t lane = 1; lane < shards.size(); ++lane)
 		{
 			if (shards[lane].queue.empty())
 				continue;
+
 			active[lane] = true;
 			auto& signal = signals[lane];
 			signal.state.store(epoch + Phase::Requested, std::memory_order_seq_cst);
 			if (signal.parked.load(std::memory_order_seq_cst))
 				signal.state.notify_one();
 		}
+
 		if (!shards[0].queue.empty())
 			run_lane(0);
+
 		wait_workers(active);
 		job_owner = nullptr;
+
 		for (auto& shard : shards)
 			shard.queue.clear();
+
 		pending_messages = 0;
 		merge_stats(owner);
 	}
@@ -2904,6 +3285,7 @@ struct CohortEngineState
 	{
 		if (shards.empty() || !out)
 			return;
+
 		if (shards.size() == 1)
 		{
 			shards[0].state->render_audio(owner, out, frames);
@@ -2911,8 +3293,10 @@ struct CohortEngineState
 			owner.stats_.rendered_frames += frames;
 			return;
 		}
+
 		const size_t samples = static_cast<size_t>(frames) * 2;
 		bool ready = true;
+
 		for (auto& shard : shards)
 		{
 			try
@@ -2925,15 +3309,19 @@ struct CohortEngineState
 				ready = false;
 			}
 		}
+
 		if (!ready)
 		{
 			for (auto& shard : shards)
 				shard.queue.clear();
+
 			return;
 		}
+
 		job_owner = &owner;
 		job_frames = frames;
 		job_render = true;
+
 		if (!have_workers())
 		{
 			for (size_t lane = 0; lane < shards.size(); ++lane)
@@ -2943,6 +3331,7 @@ struct CohortEngineState
 		{
 			epoch += epoch_step;
 			std::array<bool, 64> active{};
+
 			for (size_t lane = 1; lane < shards.size(); ++lane)
 			{
 				active[lane] = true;
@@ -2951,14 +3340,18 @@ struct CohortEngineState
 				if (signal.parked.load(std::memory_order_seq_cst))
 					signal.state.notify_one();
 			}
+
 			run_lane(0);
 			wait_workers(active);
 		}
+
 		job_owner = nullptr;
 		job_render = false;
 		std::fill(out, out + samples, 0.0f);
+
 		for (auto& shard : shards)
 			add_mix_buffer(out, shard.audio.data(), samples);
+
 		merge_stats(owner);
 		owner.stats_.rendered_frames += frames;
 		++owner.stats_.parallel_render_calls;
@@ -2968,16 +3361,26 @@ struct CohortEngineState
 	void release_sustained(SynthEngine& owner, uint8_t channel) noexcept
 	{
 		for (auto& shard : shards)
-			try { shard.state->release_sustained(owner, channel); }
-			catch (...) {}
+			try
+			{
+				shard.state->release_sustained(owner, channel);
+			}
+			catch (...)
+			{
+			}
 		merge_stats(owner);
 	}
 
 	void all_notes_off(SynthEngine& owner, uint8_t channel) noexcept
 	{
 		for (auto& shard : shards)
-			try { shard.state->all_notes_off(owner, channel); }
-			catch (...) {}
+			try
+			{
+				shard.state->all_notes_off(owner, channel);
+			}
+			catch (...)
+			{
+			}
 		merge_stats(owner);
 	}
 
@@ -2992,6 +3395,7 @@ struct CohortEngineState
 	{
 		for (auto& shard : shards)
 			shard.state->update_channel_gains(owner, channel, previous_amplitude, pan_changed);
+
 		merge_stats(owner);
 	}
 
@@ -2999,6 +3403,7 @@ struct CohortEngineState
 	{
 		for (auto& shard : shards)
 			shard.state->update_channel_filters(owner, channel);
+
 		merge_stats(owner);
 	}
 
@@ -3006,6 +3411,7 @@ struct CohortEngineState
 	{
 		for (auto& shard : shards)
 			shard.state->update_channel_releases(owner, channel);
+
 		merge_stats(owner);
 	}
 
@@ -3013,6 +3419,7 @@ struct CohortEngineState
 	{
 		if (channel >= 16)
 			return;
+
 		for (auto& shard : shards)
 			shard.state->onset_candidates[channel].reset();
 	}
@@ -3029,16 +3436,20 @@ struct CohortEngineState
 	{
 		if (channel >= 16)
 			return;
+
 		invalidate_onset_merges(channel);
+
 		// Capture the old pan, filter and release before changing their controls.
 		const bool materialize = controller == 10 || controller == 42 || controller == 71 ||
 			controller == 72 || controller == 74 || controller == 121;
 		const bool sustain_reset = controller == 121 && owner.channels_[channel].sustain_pedal;
+
 		for (auto& shard : shards)
 		{
 			auto& state = *shard.state;
 			if (materialize)
 				state.materialize_channel(owner, channel);
+
 			// CC121 resets the amplitude and releases sustained notes before the gain
 			// ramps are updated. A split during that release can already need a victim.
 			if (sustain_reset)
@@ -3051,6 +3462,7 @@ struct CohortEngineState
 	size_t active_logical_voices() const noexcept
 	{
 		uint64_t total = 0;
+
 		for (const auto& shard : shards)
 		{
 			const uint64_t value = shard.state->active_logical;
@@ -3059,6 +3471,7 @@ struct CohortEngineState
 			else
 				total += value;
 		}
+
 		return static_cast<size_t>((std::min)(total,
 			static_cast<uint64_t>((std::numeric_limits<size_t>::max)())));
 	}
@@ -3066,8 +3479,10 @@ struct CohortEngineState
 	size_t active_cohorts() const noexcept
 	{
 		size_t total = 0;
+
 		for (const auto& shard : shards)
 			total += shard.state->active_cohort_count;
+
 		return total;
 	}
 
@@ -3077,15 +3492,18 @@ struct CohortEngineState
 		{
 			if (shard.state->active_cohort_count != 0)
 				return true;
+
 			if (std::any_of(shard.state->steal_fades.begin(), shard.state->steal_fades.end(),
 				[](const auto& fade) -> bool { return fade.remaining != 0; }))
 				return true;
 		}
+
 		return false;
 	}
 };
 
 CohortEngine::CohortEngine() : state_(std::make_unique<CohortEngineState>()) {}
+
 CohortEngine::~CohortEngine() = default;
 CohortEngine::CohortEngine(CohortEngine&&) noexcept = default;
 CohortEngine& CohortEngine::operator=(CohortEngine&&) noexcept = default;

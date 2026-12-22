@@ -150,7 +150,9 @@ bool write_sf2_fixture(const std::filesystem::path& path, uint32_t junk_size = 0
 	append_phdr(phdr, "Other", 1, 0, 1);
 	append_phdr(phdr, "EOP", 0, 0, 2);
 	std::vector<uint8_t> pbag;
-	append_bag(pbag, 0); append_bag(pbag, 6); append_bag(pbag, 7);
+	append_bag(pbag, 0);
+	append_bag(pbag, 6);
+	append_bag(pbag, 7);
 	std::vector<uint8_t> pgen;
 	append_range_gen(pgen, key_range, 50, 70);
 	append_gen(pgen, fine_tune, 10);
@@ -165,8 +167,11 @@ bool write_sf2_fixture(const std::filesystem::path& path, uint32_t junk_size = 0
 	append_inst(inst, "OtherInst", 3);
 	append_inst(inst, "EOI", 4);
 	std::vector<uint8_t> ibag;
-	append_bag(ibag, 0); append_bag(ibag, 8); append_bag(ibag, 16);
-	append_bag(ibag, 23); append_bag(ibag, 24);
+	append_bag(ibag, 0);
+	append_bag(ibag, 8);
+	append_bag(ibag, 16);
+	append_bag(ibag, 23);
+	append_bag(ibag, 24);
 	std::vector<uint8_t> igen;
 	append_range_gen(igen, key_range, 60, 80);
 	append_range_gen(igen, velocity_range, 0, 63);
@@ -241,6 +246,7 @@ bool write_sf2_fixture(const std::filesystem::path& path, uint32_t junk_size = 0
 		FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (file == INVALID_HANDLE_VALUE)
 		return false;
+
 	DWORD written = 0;
 	LARGE_INTEGER tail_offset{};
 	tail_offset.QuadPart = static_cast<LONGLONG>(junk_end);
@@ -260,10 +266,19 @@ void write_pcm16_wav(const std::filesystem::path& path, const std::vector<int16_
 {
 	std::ofstream stream(path, std::ios::binary);
 	const uint32_t data_size = static_cast<uint32_t>(pcm.size() * sizeof(int16_t));
-	stream.write("RIFF", 4); write_u32(stream, 36 + data_size); stream.write("WAVE", 4);
-	stream.write("fmt ", 4); write_u32(stream, 16); write_u16(stream, 1); write_u16(stream, 1);
-	write_u32(stream, sample_rate); write_u32(stream, sample_rate * 2); write_u16(stream, 2);
-	write_u16(stream, 16); stream.write("data", 4); write_u32(stream, data_size);
+	stream.write("RIFF", 4);
+	write_u32(stream, 36 + data_size);
+	stream.write("WAVE", 4);
+	stream.write("fmt ", 4);
+	write_u32(stream, 16);
+	write_u16(stream, 1);
+	write_u16(stream, 1);
+	write_u32(stream, sample_rate);
+	write_u32(stream, sample_rate * 2);
+	write_u16(stream, 2);
+	write_u16(stream, 16);
+	stream.write("data", 4);
+	write_u32(stream, data_size);
 	stream.write(reinterpret_cast<const char*>(pcm.data()), data_size);
 }
 
@@ -302,6 +317,7 @@ bool any_nonzero(const std::vector<float>& audio)
 void test_velocity_response()
 {
 	auto bank = make_constant_bank();
+
 	for (const auto model : {safsyn::VoiceModel::Individual, safsyn::VoiceModel::Cohorts})
 	{
 		auto render_one = [&](uint8_t velocity) {
@@ -315,6 +331,7 @@ void test_velocity_response()
 		};
 
 		const float full = render_one(127);
+
 		for (const uint8_t velocity : {uint8_t{64}, uint8_t{1}})
 		{
 			const float actual = render_one(velocity) / full;
@@ -370,6 +387,7 @@ uint32_t cc72_release_frames(safsyn::VoiceModel model, uint8_t value,
 	engine.note_on(0, 60, 127);
 	std::array<float, 6> audio{};
 	engine.render_audio(audio.data(), 1);
+
 	if (defer_with_sustain)
 	{
 		engine.control_change(0, 64, 127);
@@ -387,11 +405,13 @@ uint32_t cc72_release_frames(safsyn::VoiceModel model, uint8_t value,
 	}
 
 	uint32_t frames = 0;
+
 	while (engine.active_voice_count() != 0 && frames < 16000)
 	{
 		engine.render_audio(audio.data(), 1);
 		++frames;
 	}
+
 	return frames;
 }
 
@@ -440,6 +460,7 @@ void test_controller_contract()
 			engine.controller_value(1, 91) == 99,
 			"CC121 resets only the addressed channel's complete controller table");
 	}
+
 	{
 		safsyn::SynthEngine engine(1000, 8);
 		engine.set_soundfont(&bank);
@@ -467,6 +488,7 @@ void test_controller_contract()
 		check(std::abs(changed[0]) < std::abs(changed[1]) * 1e-5f,
 			"CC10/42 apply full-resolution pan to active voices");
 	}
+
 	{
 		safsyn::SynthEngine engine(1000, 8);
 		engine.set_soundfont(&bank);
@@ -489,6 +511,7 @@ void test_controller_contract()
 		check(after[0] != 0.0f || after[1] != 0.0f,
 			"CC121 restores the controller defaults without stopping held notes");
 	}
+
 	for (const uint8_t value : {uint8_t{0}, uint8_t{127}})
 	{
 		safsyn::SynthEngine engine(1000, 8);
@@ -501,6 +524,7 @@ void test_controller_contract()
 		check(engine.active_voice_count() == 0 && audio[0] == 0.0f && audio[1] == 0.0f,
 			"CC120 hard-silences the channel regardless of its data byte");
 	}
+
 	for (const uint8_t controller : {uint8_t{123}, uint8_t{124}, uint8_t{125},
 		uint8_t{126}, uint8_t{127}})
 	{
@@ -515,6 +539,7 @@ void test_controller_contract()
 		check(engine.active_voice_count() == 0,
 			"All Notes Off channel-mode CCs complete the release envelope");
 	}
+
 	{
 		safsyn::SynthEngine engine(1000, 8);
 		engine.set_soundfont(&bank);
@@ -577,6 +602,7 @@ void test_exponential_release()
 void test_controller_amplitude_curves()
 {
 	auto bank = make_constant_bank();
+
 	for (const auto model : {safsyn::VoiceModel::Individual, safsyn::VoiceModel::Cohorts})
 	{
 		safsyn::SynthEngine engine(1000, 8);
@@ -590,16 +616,20 @@ void test_controller_amplitude_curves()
 			engine.render_audio(audio.data(), 1);
 			return audio[0];
 		};
+
 		const float full = sample();
+
 		for (const uint8_t msb : {uint8_t{7}, uint8_t{11}})
 		{
 			const auto lsb = static_cast<uint8_t>(msb + 32);
+
 			for (const uint8_t value : {uint8_t{0}, uint8_t{1}, uint8_t{64}, uint8_t{127}})
 			{
 				engine.control_change(0, msb, value);
 				check(std::abs(sample() / full - std::pow(value / 127.0f, 2.0f)) < 1e-6f,
 					"volume and expression use squared 7-bit values with exact endpoints");
 			}
+
 			engine.control_change(0, msb, 64);
 			engine.control_change(0, lsb, 127);
 			check(std::abs(sample() / full - std::pow(8319.0f / 16383.0f, 2.0f)) < 1e-6f,
@@ -619,11 +649,13 @@ void test_lowpass_controllers()
 	auto bank = make_constant_bank(rate);
 	auto& pcm = bank.sfz_pcm[0];
 	pcm.resize(2048);
+
 	for (size_t frame = 0; frame < 1024; ++frame)
 	{
 		pcm[frame * 2] = static_cast<int16_t>(12000.0 * std::sin(2.0 * 3.141592653589793 * frame / 128.0));
 		pcm[frame * 2 + 1] = static_cast<int16_t>(12000.0 * std::sin(2.0 * 3.141592653589793 * frame / 4.0));
 	}
+
 	auto& region = bank.regions[0];
 	region.pcm = pcm.data();
 	region.pcm_len = region.loop_end = 1024;
@@ -632,11 +664,13 @@ void test_lowpass_controllers()
 	for (const auto model : {safsyn::VoiceModel::Individual, safsyn::VoiceModel::Cohorts})
 	{
 		safsyn::SynthEngine filtered(rate, 8), bypass(rate, 8);
+
 		for (auto* engine : {&filtered, &bypass})
 		{
 			engine->set_soundfont(&bank);
 			engine->set_voice_model(model);
 		}
+
 		bypass.control_change(0, 74, 127);
 		filtered.note_on(0, 60, 127);
 		bypass.note_on(0, 60, 127);
@@ -644,6 +678,7 @@ void test_lowpass_controllers()
 			std::array<float, 1024> audio{};
 			engine.render_audio(audio.data(), 512);
 			std::array<double, 2> rms{};
+
 			for (size_t frame = 256; frame < 512; ++frame)
 				for (size_t channel = 0; channel < 2; ++channel)
 				{
@@ -651,9 +686,12 @@ void test_lowpass_controllers()
 					check(std::isfinite(value), "filter output remains finite");
 					rms[channel] += value * value;
 				}
-			for (auto& value : rms) value = std::sqrt(value / 256.0);
+			for (auto& value : rms)
+				value = std::sqrt(value / 256.0);
+
 			return rms;
 		};
+
 		const auto full = energy(bypass);
 		const auto lowpass = energy(filtered);
 		check(lowpass[0] / full[0] > 0.98 && lowpass[0] / full[0] < 1.01 &&
@@ -683,6 +721,7 @@ void test_stereo_center_gain()
 	auto stereo = make_constant_bank();
 	stereo.regions[0].channels = 2;
 	stereo.regions[0].pcm_len = stereo.regions[0].loop_end = 64;
+
 	for (const auto model : {safsyn::VoiceModel::Individual, safsyn::VoiceModel::Cohorts})
 	{
 		auto sample = [&](const safsyn::Soundfont& bank, uint8_t pan) {
@@ -696,6 +735,7 @@ void test_stereo_center_gain()
 			engine.render_audio(audio.data(), 1);
 			return audio;
 		};
+
 		const auto mono_center = sample(mono, 64);
 		const auto stereo_center = sample(stereo, 64);
 		const auto stereo_left = sample(stereo, 0);
@@ -718,10 +758,17 @@ void test_controller_gain_ramps()
 	constexpr uint32_t rate = 48000;
 	constexpr uint32_t ramp = 192;
 	constexpr uint32_t tail = 8;
-	struct Change { uint8_t controller; uint8_t value; };
+
+	struct Change
+	{
+		uint8_t controller;
+		uint8_t value;
+	};
+
 	constexpr std::array<Change, 4> changes{{{10, 127}, {7, 30}, {11, 100}, {10, 20}}};
 	auto bank = make_constant_bank(rate);
 	std::vector<float> glides[2];
+
 	for (const auto model : {safsyn::VoiceModel::Individual, safsyn::VoiceModel::Cohorts})
 	{
 		auto& glide = glides[model == safsyn::VoiceModel::Cohorts];
@@ -731,6 +778,7 @@ void test_controller_gain_ramps()
 		engine.note_on(0, 60, 127);
 		std::array<float, 2> steady{};
 		engine.render_audio(steady.data(), 1);
+
 		for (size_t applied = 1; applied <= changes.size(); ++applied)
 		{
 			const auto& change = changes[applied - 1];
@@ -742,8 +790,10 @@ void test_controller_gain_ramps()
 			safsyn::SynthEngine fresh(rate, 8);
 			fresh.set_soundfont(&bank);
 			fresh.set_voice_model(model);
+
 			for (size_t index = 0; index < applied; ++index)
 				fresh.control_change(0, changes[index].controller, changes[index].value);
+
 			fresh.note_on(0, 60, 127);
 			std::array<float, tail * 2> settled{};
 			fresh.render_audio(settled.data(), tail);
@@ -754,6 +804,7 @@ void test_controller_gain_ramps()
 				const float end = settled[channel];
 				const float largest_step = std::abs(end - start) / ramp * 1.001f + 1e-9f;
 				bool bounded = std::abs(audio[channel] - start) <= 1e-6f;
+
 				for (uint32_t frame = 1; frame < ramp + tail; ++frame)
 					bounded &= std::abs(audio[frame * 2 + channel] -
 						audio[(frame - 1) * 2 + channel]) <= largest_step;
@@ -763,14 +814,17 @@ void test_controller_gain_ramps()
 					std::abs(end - start) * 0.01f,
 					"a pan or volume change glides linearly over 4 ms");
 				bool landed = true;
+
 				for (uint32_t frame = 0; frame < tail; ++frame)
 					landed &= audio[(ramp + frame) * 2 + channel] == settled[frame * 2 + channel];
+
 				check(landed,
 					"a finished glide lands exactly on the gain a new note would start with");
 				steady[channel] = end;
 			}
 		}
 	}
+
 	check(glides[0] == glides[1], "individual voices and cohorts glide identically");
 }
 
@@ -788,6 +842,7 @@ void test_rapid_gain_changes()
 		engine.render_audio(audio.data(), 64);
 		auto previous = std::array{audio[126], audio[127]};
 		auto bounded = true;
+
 		for (uint32_t event = 0; event < 100; ++event)
 		{
 			engine.control_change(0, 10, event % 2 ? 0 : 127);
@@ -796,6 +851,7 @@ void test_rapid_gain_changes()
 			engine.control_change(0, 11, event % 5 ? 100 : 127);
 			engine.set_master_volume(event % 7 ? 16383 : 0);
 			engine.render_audio(audio.data(), block);
+
 			for (uint32_t frame = 0; frame < block; ++frame)
 				for (size_t channel = 0; channel < 2; ++channel)
 				{
@@ -804,6 +860,7 @@ void test_rapid_gain_changes()
 					previous[channel] = value;
 				}
 		}
+
 		check(bounded, "rapid pan, fine-pan and gain changes retarget an unfinished ramp without steps");
 		engine.control_change(0, 10, 64);
 		engine.control_change(0, 42, 0);
@@ -813,7 +870,9 @@ void test_rapid_gain_changes()
 		std::array<float, 512> settled{};
 		engine.render_audio(settled.data(), 256);
 		check(std::all_of(settled.end() - 16, settled.end(), [](float value) -> bool
-			{ return std::abs(value - 0.35355339f) < 1e-6f; }),
+			{
+				return std::abs(value - 0.35355339f) < 1e-6f;
+			}),
 			"an interrupted gain ramp settles to the final controller values");
 	}
 }
@@ -822,8 +881,10 @@ void test_rpn_pitch_bend_sensitivity()
 {
 	safsyn::Soundfont bank;
 	bank.sfz_pcm.emplace_back(64);
+
 	for (size_t index = 0; index < bank.sfz_pcm.back().size(); ++index)
 		bank.sfz_pcm.back()[index] = static_cast<int16_t>(index * 400);
+
 	safsyn::SampleRegion region;
 	region.pcm = bank.sfz_pcm.back().data();
 	region.pcm_len = static_cast<uint32_t>(bank.sfz_pcm.back().size());
@@ -937,6 +998,7 @@ void test_batched_note_range()
 	safsyn::SynthEngine engine(1000, 8);
 	engine.set_soundfont(&bank);
 	engine.set_voice_model(safsyn::VoiceModel::Cohorts);
+
 	// Include the highest pitch and channel, and a zero-velocity note-on.
 	constexpr std::array<uint32_t, 6> messages{
 		0x007f4090, 0x007f0091, 0x007f7f9f, 0x00013f9f, 0x007f7f9f, 0x00007f8f};
@@ -972,8 +1034,10 @@ void test_midi_batch_order()
 		std::array<float, 16> batched{}, scalar{};
 		engine.render_audio(batched.data(), 8);
 		engine.reset();
+
 		for (uint32_t message : velocities)
 			engine.consume_short_message(message);
+
 		engine.render_audio(scalar.data(), 8);
 		check(batched == scalar && batched.front() != 0.0f,
 			"separated equal velocities retain newest-first note-off order");
@@ -1027,8 +1091,10 @@ void test_voice_stealing_and_midi_messages()
 		safsyn::SynthEngine reserved(1000, 32);
 		reserved.set_soundfont(&bank);
 		reserved.set_voice_model(model, 32);
+
 		for (uint8_t note = 0; note < 32; ++note)
 			reserved.note_on(0, note, 100);
+
 		reserved.note_on(1, 64, 1);
 		reserved.note_on(1, 65, 127);
 		std::array<float, 2> establish_reserve_levels{};
@@ -1131,6 +1197,7 @@ void test_sf2_preset_loader(const std::filesystem::path& directory)
 		"SF2 velocity layers remain distinct");
 	if (low == bank.regions.end() || high == bank.regions.end())
 		return;
+
 	check(low->lo_key == 60 && low->hi_key == 70,
 		"preset and instrument key ranges are intersected");
 	check(low->fine_tune == 30,
@@ -1195,14 +1262,17 @@ void test_sf2_beyond_2gib(const std::filesystem::path& directory)
 {
 	std::filesystem::create_directories(directory);
 	const auto sf2_path = directory / "beyond-2gib.sf2";
+
 	if (!write_sf2_fixture(sf2_path, 0x88000000u))
 	{
 		std::filesystem::remove(sf2_path);
 		std::cout << "SKIP: sparse files are unavailable for the >2 GiB SF2 test\n";
 		return;
 	}
+
 	check(std::filesystem::file_size(sf2_path) > 0x80000000ull, "fixture exceeds 2 GiB");
 	safsyn::Soundfont bank;
+
 	try
 	{
 		check(safsyn::load_sf2(sf2_path.string().c_str(), bank), "SF2 larger than 2 GiB loads");
@@ -1212,6 +1282,7 @@ void test_sf2_beyond_2gib(const std::filesystem::path& directory)
 		std::cerr << "load_sf2 threw: " << error.what() << '\n';
 		check(false, "SF2 larger than 2 GiB loads without throwing");
 	}
+
 	check(bank.presets.size() == 2 && bank.regions.size() == 3 && bank.pcm_pool.size() == 16 &&
 		bank.pcm_pool.front() == 1000 && bank.pcm_pool.back() == 12000,
 		"SF2 beyond 2 GiB keeps its presets, regions, and samples");
@@ -1230,6 +1301,7 @@ void test_sfz_loader(const std::filesystem::path& directory)
 			"<region> sample=fixture.wav key=60 loop_mode=loop_continuous "
 			"loop_start=0 loop_end=8\n";
 	}
+
 	safsyn::Soundfont bank;
 	check(safsyn::load_sfz(sfz_path.string().c_str(), bank), "SFZ fixture loads");
 	check(bank.regions.size() == 1 && bank.regions[0].root_key == 60,
@@ -1259,6 +1331,7 @@ void test_sfz_loader(const std::filesystem::path& directory)
 			"<region> sample=shared.wav key=60\n"
 			"<region> sample=shared.wav key=61\n";
 	}
+
 	safsyn::Soundfont default_path_bank;
 	check(safsyn::load_sfz(default_path_sfz.string().c_str(), default_path_bank),
 		"SFZ control default_path resolves sample files");
@@ -1312,11 +1385,13 @@ int main(int argc, char** argv)
 	test_sf2_beyond_2gib(test_directory);
 	test_sfz_loader(test_directory);
 	test_float_wav(test_directory);
+
 	if (failures != 0)
 	{
 		std::cerr << failures << " test(s) failed\n";
 		return 1;
 	}
+
 	std::cout << "All coherent engine tests passed\n";
 	return 0;
 }

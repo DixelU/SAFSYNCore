@@ -54,7 +54,9 @@ int interval_matrix(int argc, char** argv)
 	const size_t threads = argc > 2 ? std::stoull(argv[2]) : 4;
 	const size_t repetitions = argc > 3 ? std::stoull(argv[3]) : 7;
 	const size_t capacity = argc > 4 ? std::stoull(argv[4]) : 4096;
-	if (!threads || threads > 64 || !repetitions || !capacity) return 1;
+	if (!threads || threads > 64 || !repetitions || !capacity)
+		return 1;
+
 	// The first three cases keep their original meaning for older CSVs. Grouped
 	// cases start eight identical onsets per cohort; release cases measure a
 	// long release tail; the filtered case enables the region low-pass.
@@ -67,6 +69,7 @@ int interval_matrix(int argc, char** argv)
 		bool release = false;
 		bool filtered = false;
 	};
+
 	const Case cases[] = {
 		{"mono"},
 		{"stereo", true},
@@ -78,7 +81,9 @@ int interval_matrix(int argc, char** argv)
 		{"analytic-release", false, true, 1, true},
 		{"analytic-filtered", false, true, 1, false, true},
 	};
+
 	std::cout << "mode,cohorts,threads,interval,median_ms_per_1024_frames,min_ms,max_ms,checksum\n";
+
 	for (const auto& test : cases)
 	{
 		const auto mode = test.name;
@@ -86,26 +91,32 @@ int interval_matrix(int argc, char** argv)
 		const bool stereo = test.stereo;
 		auto& pcm = bank.sfz_pcm.back();
 		pcm.resize(1024 * (stereo ? 2 : 1));
+
 		for (size_t i = 0; i < pcm.size(); ++i)
 			pcm[i] = static_cast<int16_t>(std::sin(i * 0.071) * 16384);
+
 		bank.regions[0].pcm = pcm.data();
 		bank.regions[0].channels = stereo ? 2 : 1;
 		if (test.release)
 			bank.regions[0].release = 10.0f;
 		if (test.filtered)
 			bank.regions[0].filter_cutoff_cents = 9000.0f;
+
 		for (uint32_t interval : {1u, 9u, 64u, 256u, 1024u})
 		{
 			safsyn::SynthEngine engine(48000, capacity);
 			engine.set_voice_model(safsyn::VoiceModel::Cohorts, capacity);
 			engine.set_render_threads(threads);
+
 			if (test.analytic)
 			{
 				safsyn::PhaseSettings phase;
 				phase.mode = safsyn::PhaseMode::Analytic;
 				engine.set_phase_settings(phase);
 			}
+
 			engine.set_soundfont(&bank);
+
 			for (uint64_t ordinal = 0; ordinal < capacity; ++ordinal)
 			{
 				if (test.group == 1)
@@ -113,28 +124,36 @@ int interval_matrix(int argc, char** argv)
 					start_distinct(engine, ordinal, 7);
 					continue;
 				}
+
 				engine.control_change(7, 1, static_cast<uint8_t>(ordinal & 0x7f));
 				engine.note_on_batch(7, static_cast<uint8_t>(ordinal & 0x7f),
 					static_cast<uint8_t>(1 + ((ordinal >> 7) % 127)), test.group);
 			}
+
 			if (test.release)
 				for (uint64_t ordinal = 0; ordinal < capacity; ++ordinal)
 					engine.note_off(7, static_cast<uint8_t>(ordinal & 0x7f));
+
 			std::vector<float> audio(2048);
 			auto run = [&] {
 				for (uint32_t cursor = 0; cursor < 1024; cursor += interval)
 					engine.render_audio(audio.data() + cursor * 2,
 						(std::min)(interval, 1024 - cursor));
 			};
+
 			run();
 			run();
 			std::vector<double> times;
 			double checksum = 0;
+
 			for (size_t trial = 0; trial < repetitions; ++trial)
 			{
 				times.push_back(time_ms(run));
-				for (float sample : audio) checksum += sample;
+
+				for (float sample : audio)
+					checksum += sample;
 			}
+
 			std::sort(times.begin(), times.end());
 			std::cout << mode << ',' << capacity << ',' << engine.render_threads()
 				<< ',' << interval << ',' << std::fixed << std::setprecision(6)
@@ -142,6 +161,7 @@ int interval_matrix(int argc, char** argv)
 				<< times.back() << ',' << checksum << '\n';
 		}
 	}
+
 	return 0;
 }
 
@@ -151,37 +171,54 @@ int interval_matrix(int argc, char** argv)
 int sustained_note_off_matrix(int argc, char** argv)
 {
 	const size_t repetitions = argc > 2 ? std::stoull(argv[2]) : 5;
-	if (!repetitions) return 1;
+	if (!repetitions)
+		return 1;
+
 	auto bank = make_bank();
 	std::cout << "case,batches,repetitions,median_ms,min_ms,max_ms,checksum,active_voices\n";
+
 	for (const bool interleaved : {false, true})
 		for (const uint32_t count : {1000u, 4000u, 16000u})
 		{
 			std::vector<double> times;
 			double checksum = 0;
 			size_t active = 0;
+
 			for (size_t trial = 0; trial <= repetitions; ++trial)
 			{
 				safsyn::SynthEngine engine(48000, 32);
 				engine.set_voice_model(safsyn::VoiceModel::Cohorts, 32);
 				engine.set_soundfont(&bank);
 				engine.control_change(0, 64, 127);
-				for (uint32_t i = 0; i < count; ++i) engine.note_on(0, 60, 100);
-				if (interleaved) engine.control_change(0, 123, 0);
+
+				for (uint32_t i = 0; i < count; ++i)
+					engine.note_on(0, 60, 100);
+				if (interleaved)
+					engine.control_change(0, 123, 0);
+
 				const double elapsed = time_ms([&] {
 					for (uint32_t i = 0; i < count; ++i)
 					{
-						if (interleaved) engine.note_on(0, 60, 100);
+						if (interleaved)
+							engine.note_on(0, 60, 100);
+
 						engine.note_off_batch(0, 60, interleaved ? 2 : 1);
 					}
 				});
-				if (trial != 0) times.push_back(elapsed);
+
+				if (trial != 0)
+					times.push_back(elapsed);
+
 				std::array<float, 512> audio{};
 				engine.render_audio(audio.data(), 256);
 				checksum = 0;
-				for (float sample : audio) checksum += sample;
+
+				for (float sample : audio)
+					checksum += sample;
+
 				active = engine.active_voice_count();
 			}
+
 			std::sort(times.begin(), times.end());
 			std::cout << (interleaved ? "interleaved" : "drain") << ',' << count << ',' << repetitions
 				<< ',' << std::fixed << std::setprecision(6) << times[times.size() / 2]
@@ -195,8 +232,10 @@ int main(int argc, char** argv)
 {
 	if (argc > 1 && std::string_view(argv[1]) == "--matrix")
 		return interval_matrix(argc, argv);
+
 	if (argc > 1 && std::string_view(argv[1]) == "--sustain")
 		return sustained_note_off_matrix(argc, argv);
+
 	const uint64_t iterations = argc > 1 ? std::stoull(argv[1]) : 50000;
 	const size_t render_threads = argc > 2 ? static_cast<size_t>(std::stoull(argv[2])) : 12;
 	constexpr size_t capacity = 4096;
@@ -205,8 +244,10 @@ int main(int argc, char** argv)
 	safsyn::SynthEngine stealing(48000, capacity);
 	stealing.set_voice_model(safsyn::VoiceModel::Cohorts, capacity);
 	stealing.set_soundfont(&bank);
+
 	for (uint64_t ordinal = 0; ordinal < capacity; ++ordinal)
 		start_distinct(stealing, ordinal, 7);
+
 	const double steal_ms = time_ms([&] {
 		for (uint64_t ordinal = capacity; ordinal < capacity + iterations; ++ordinal)
 			start_distinct(stealing, ordinal, 7);
@@ -218,12 +259,15 @@ int main(int argc, char** argv)
 	safsyn::SynthEngine growing(48000, 0);
 	growing.set_voice_model(safsyn::VoiceModel::Cohorts, 0);
 	growing.set_soundfont(&bank);
+
 	for (uint64_t ordinal = 0; ordinal < iterations; ++ordinal)
 		start_distinct(growing, ordinal, 7);
+
 	const double grow_ms = time_ms([&] {
 		for (uint64_t ordinal = iterations; ordinal < iterations * 2; ++ordinal)
 			start_distinct(growing, ordinal, 7);
 	});
+
 	std::cout << "grow_ms=" << grow_ms
 		<< " grow_ns_per_event=" << grow_ms * 1.0e6 / iterations
 		<< " grow_cohorts=" << growing.stats().peak_active_cohorts << '\n';
@@ -231,8 +275,10 @@ int main(int argc, char** argv)
 	safsyn::SynthEngine pitching(48000, capacity);
 	pitching.set_voice_model(safsyn::VoiceModel::Cohorts, capacity);
 	pitching.set_soundfont(&bank);
+
 	for (uint64_t ordinal = 0; ordinal < capacity; ++ordinal)
 		start_distinct(pitching, ordinal, 7);
+
 	const double pitch_ms = time_ms([&] {
 		for (uint64_t ordinal = 0; ordinal < iterations; ++ordinal)
 			pitching.set_pitch_bend(7, static_cast<uint16_t>(ordinal & 0x3fff));
@@ -242,8 +288,10 @@ int main(int argc, char** argv)
 	safsyn::SynthEngine block_render(48000, capacity);
 	block_render.set_voice_model(safsyn::VoiceModel::Cohorts, capacity);
 	block_render.set_soundfont(&bank);
+
 	for (uint64_t ordinal = 0; ordinal < capacity; ++ordinal)
 		start_distinct(block_render, ordinal, 7);
+
 	std::vector<float> block_audio(static_cast<size_t>(render_frames) * 2);
 	const double block_ms = time_ms([&] {
 		block_render.render_audio(block_audio.data(), render_frames);
@@ -252,8 +300,10 @@ int main(int argc, char** argv)
 	safsyn::SynthEngine single_render(48000, capacity);
 	single_render.set_voice_model(safsyn::VoiceModel::Cohorts, capacity);
 	single_render.set_soundfont(&bank);
+
 	for (uint64_t ordinal = 0; ordinal < capacity; ++ordinal)
 		start_distinct(single_render, ordinal, 7);
+
 	std::array<float, 2> single_audio{};
 	const double single_ms = time_ms([&] {
 		for (uint32_t frame = 0; frame < render_frames; ++frame)
@@ -264,8 +314,10 @@ int main(int argc, char** argv)
 	threaded_render.set_voice_model(safsyn::VoiceModel::Cohorts, capacity);
 	threaded_render.set_render_threads(render_threads);
 	threaded_render.set_soundfont(&bank);
+
 	for (uint64_t ordinal = 0; ordinal < capacity; ++ordinal)
 		start_distinct(threaded_render, ordinal, 7);
+
 	std::vector<float> threaded_audio(static_cast<size_t>(render_frames) * 2);
 	const double threaded_ms = time_ms([&] {
 		threaded_render.render_audio(threaded_audio.data(), render_frames);
@@ -274,8 +326,10 @@ int main(int argc, char** argv)
 	safsyn::SynthEngine scalar_interval_render(48000, capacity);
 	scalar_interval_render.set_voice_model(safsyn::VoiceModel::Cohorts, capacity);
 	scalar_interval_render.set_soundfont(&bank);
+
 	for (uint64_t ordinal = 0; ordinal < capacity; ++ordinal)
 		start_distinct(scalar_interval_render, ordinal, 7);
+
 	std::array<float, 18> scalar_interval_audio{};
 	const double scalar_interval_ms = time_ms([&] {
 		for (uint32_t cursor = 0; cursor < render_frames; cursor += 9)
@@ -287,8 +341,10 @@ int main(int argc, char** argv)
 	interval_render.set_voice_model(safsyn::VoiceModel::Cohorts, capacity);
 	interval_render.set_render_threads(render_threads);
 	interval_render.set_soundfont(&bank);
+
 	for (uint64_t ordinal = 0; ordinal < capacity; ++ordinal)
 		start_distinct(interval_render, ordinal, 7);
+
 	std::array<float, 18> interval_audio{};
 	const double interval_ms = time_ms([&] {
 		for (uint32_t cursor = 0; cursor < render_frames; cursor += 9)

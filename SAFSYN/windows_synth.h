@@ -10,8 +10,17 @@
 namespace safsyn
 {
 
-struct AudioOutputDevice { std::wstring id, name; };
-struct MidiInputDevice { uint32_t id; std::wstring name; };
+struct AudioOutputDevice
+{
+	std::wstring id, name;
+};
+
+struct MidiInputDevice
+{
+	uint32_t id;
+	std::wstring name;
+};
+
 std::vector<AudioOutputDevice> audio_output_devices();
 std::vector<MidiInputDevice> midi_input_devices();
 
@@ -50,6 +59,7 @@ public:
 	void request_stop() noexcept;
 	void stop() noexcept;
 	bool send_short_message(uint32_t message) noexcept;
+
 	// See BufferedSynth::try_enqueue_short_message for tick and due.
 	MidiEnqueueResult try_send_short_message(uint32_t message,
 		std::optional<uint64_t> tick = {},

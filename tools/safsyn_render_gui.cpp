@@ -189,17 +189,22 @@ std::wstring lowercase_extension(const std::wstring& path)
 
 std::wstring widen(const std::string& value)
 {
-	if (value.empty()) return {};
+	if (value.empty())
+		return {};
+
 	auto convert = [&](UINT code_page) -> std::wstring
 	{
 		const int count = MultiByteToWideChar(code_page, 0, value.data(),
 			static_cast<int>(value.size()), nullptr, 0);
-		if (count <= 0) return {};
+		if (count <= 0)
+			return {};
+
 		std::wstring result(static_cast<size_t>(count), L'\0');
 		MultiByteToWideChar(code_page, 0, value.data(), static_cast<int>(value.size()),
 			result.data(), count);
 		return result;
 	};
+
 	std::wstring result = convert(CP_UTF8);
 	return result.empty() ? convert(CP_ACP) : result;
 }
@@ -207,21 +212,28 @@ std::wstring widen(const std::string& value)
 std::wstring diagnostics_text(const std::vector<safsyn::SmfDiagnostic>& diagnostics)
 {
 	std::wostringstream text;
+
 	for (const auto& diagnostic : diagnostics)
 	{
-		if (text.tellp() > 0) text << L"\n";
+		if (text.tellp() > 0)
+			text << L"\n";
+
 		text << (diagnostic.severity == safsyn::SmfDiagnosticSeverity::Error
 			? L"Error" : L"Warning");
 		if (diagnostic.track != UINT32_MAX)
 			text << L" in track " << (diagnostic.track + 1);
+
 		text << L": " << widen(diagnostic.message);
 	}
+
 	return text.str();
 }
 
 std::wstring format_duration(double seconds)
 {
-	if (!std::isfinite(seconds) || seconds < 0.0) return L"—";
+	if (!std::isfinite(seconds) || seconds < 0.0)
+		return L"—";
+
 	const uint64_t rounded = static_cast<uint64_t>(std::llround(seconds));
 	const uint64_t hours = rounded / 3600;
 	const uint64_t minutes = (rounded / 60) % 60;
@@ -231,14 +243,17 @@ std::wstring format_duration(double seconds)
 		swprintf_s(buffer, L"%llu:%02llu:%02llu", hours, minutes, remaining);
 	else
 		swprintf_s(buffer, L"%llu:%02llu", minutes, remaining);
+
 	return buffer;
 }
 
 std::wstring format_count(uint64_t value)
 {
 	std::wstring digits = std::to_wstring(value);
+
 	for (ptrdiff_t index = static_cast<ptrdiff_t>(digits.size()) - 3; index > 0; index -= 3)
 		digits.insert(static_cast<size_t>(index), 1, L',');
+
 	return digits;
 }
 
@@ -247,20 +262,27 @@ std::wstring format_bytes(uint64_t bytes)
 	const wchar_t* units[] = {L"B", L"KB", L"MB", L"GB", L"TB"};
 	double value = static_cast<double>(bytes);
 	size_t unit = 0;
+
 	while (value >= 1024.0 && unit + 1 < std::size(units))
 	{
 		value /= 1024.0;
 		++unit;
 	}
+
 	wchar_t buffer[64] = {};
-	if (unit == 0) swprintf_s(buffer, L"%llu %s", bytes, units[unit]);
-	else swprintf_s(buffer, L"%.2f %s", value, units[unit]);
+	if (unit == 0)
+		swprintf_s(buffer, L"%llu %s", bytes, units[unit]);
+	else
+		swprintf_s(buffer, L"%.2f %s", value, units[unit]);
+
 	return buffer;
 }
 
 std::wstring format_peak(float peak)
 {
-	if (peak <= 0.0f) return L"−∞ dBFS";
+	if (peak <= 0.0f)
+		return L"−∞ dBFS";
+
 	wchar_t buffer[64] = {};
 	swprintf_s(buffer, L"%.2f dBFS", 20.0 * std::log10(static_cast<double>(peak)));
 	return buffer;
@@ -268,10 +290,13 @@ std::wstring format_peak(float peak)
 
 bool seconds_to_frames(double seconds, uint32_t sample_rate, uint64_t& frames)
 {
-	if (!std::isfinite(seconds) || seconds < 0.0) return false;
+	if (!std::isfinite(seconds) || seconds < 0.0)
+		return false;
+
 	const long double exact = static_cast<long double>(seconds) * sample_rate;
 	if (exact > static_cast<long double>((std::numeric_limits<uint64_t>::max)()) - 0.5L)
 		return false;
+
 	frames = static_cast<uint64_t>(std::floor(exact + 0.5L));
 	return true;
 }
@@ -314,6 +339,7 @@ HWND add_page_combo(AppState& state, int page, int id,
 		CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 0, id, x, y, width, 200);
 	for (const wchar_t* value : values)
 		SendMessageW(control, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(value));
+
 	SendMessageW(control, CB_SETCURSEL, selection, 0);
 	state.page_controls[page].push_back(control);
 	state.input_controls.push_back(control);
@@ -364,6 +390,7 @@ struct PhaseCapabilities
 PhaseCapabilities phase_capabilities(safsyn::PhaseMode mode, bool continuous)
 {
 	PhaseCapabilities capabilities;
+
 	switch (mode)
 	{
 		case safsyn::PhaseMode::Coherent:
@@ -377,6 +404,7 @@ PhaseCapabilities phase_capabilities(safsyn::PhaseMode mode, bool continuous)
 				: L"Experimental: analytic rotations come from a deterministic, reusable variant pool.";
 			break;
 	}
+
 	return capabilities;
 }
 
@@ -399,9 +427,14 @@ void set_marquee(HWND progress, bool enabled)
 {
 	LONG_PTR style = GetWindowLongPtrW(progress, GWL_STYLE);
 	const bool already_enabled = (style & PBS_MARQUEE) != 0;
-	if (already_enabled == enabled) return;
-	if (enabled) style |= PBS_MARQUEE;
-	else style &= ~static_cast<LONG_PTR>(PBS_MARQUEE);
+	if (already_enabled == enabled)
+		return;
+
+	if (enabled)
+		style |= PBS_MARQUEE;
+	else
+		style &= ~static_cast<LONG_PTR>(PBS_MARQUEE);
+
 	SetWindowLongPtrW(progress, GWL_STYLE, style);
 	SetWindowPos(progress, nullptr, 0, 0, 0, 0,
 		SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
@@ -411,12 +444,15 @@ void set_marquee(HWND progress, bool enabled)
 void set_running(AppState& state, bool running)
 {
 	state.running = running;
+
 	for (HWND control : state.input_controls)
 		EnableWindow(control, !running);
+
 	EnableWindow(state.tabs, !running);
 	EnableWindow(state.render_button, !running);
 	EnableWindow(state.cancel_button, running);
 	update_phase_controls(state);
+
 	if (running)
 	{
 		set_marquee(state.progress, true);
@@ -436,12 +472,14 @@ bool parse_unsigned(HWND owner, HWND control, const wchar_t* name,
 	uint64_t minimum, uint64_t maximum, uint64_t& output)
 {
 	const std::wstring value = trim(control_text(control));
+
 	if (value.empty() || value.front() == L'-')
 	{
 		show_error(owner, std::wstring(name) + L" is required.");
 		SetFocus(control);
 		return false;
 	}
+
 	wchar_t* end = nullptr;
 	errno = 0;
 	const unsigned long long parsed = wcstoull(value.c_str(), &end, 10);
@@ -453,6 +491,7 @@ bool parse_unsigned(HWND owner, HWND control, const wchar_t* name,
 		SetFocus(control);
 		return false;
 	}
+
 	output = static_cast<uint64_t>(parsed);
 	return true;
 }
@@ -461,11 +500,13 @@ bool parse_number(HWND owner, HWND control, const wchar_t* name,
 	double minimum, double maximum, double& output, bool allow_empty = false)
 {
 	const std::wstring value = trim(control_text(control));
+
 	if (value.empty() && allow_empty)
 	{
 		output = 0.0;
 		return true;
 	}
+
 	wchar_t* end = nullptr;
 	errno = 0;
 	const double parsed = wcstod(value.c_str(), &end);
@@ -478,6 +519,7 @@ bool parse_number(HWND owner, HWND control, const wchar_t* name,
 		SetFocus(control);
 		return false;
 	}
+
 	output = parsed;
 	return true;
 }
@@ -487,22 +529,27 @@ bool read_request(AppState& state, RenderRequest& request)
 	request.midi_path = trim(control_text(state.midi_path));
 	request.bank_path = trim(control_text(state.bank_path));
 	request.output_path = trim(control_text(state.output_path));
+
 	if (request.midi_path.empty() || request.bank_path.empty() || request.output_path.empty())
 	{
 		show_error(state.window, L"Choose a MIDI file, a SoundFont/SFZ bank, and an output WAV.");
 		return false;
 	}
+
 	if (lowercase_extension(request.midi_path) != L".mid")
 	{
 		show_error(state.window, L"The MIDI input must have a .mid extension.");
 		return false;
 	}
+
 	const std::wstring bank_extension = lowercase_extension(request.bank_path);
+
 	if (bank_extension != L".sf2" && bank_extension != L".sfz")
 	{
 		show_error(state.window, L"The sound bank must be an .sf2 or .sfz file.");
 		return false;
 	}
+
 	if (lowercase_extension(request.output_path) != L".wav")
 		request.output_path += L".wav";
 	if (_wcsicmp(request.output_path.c_str(), request.midi_path.c_str()) == 0 ||
@@ -511,6 +558,7 @@ bool read_request(AppState& state, RenderRequest& request)
 		show_error(state.window, L"The output path cannot overwrite an input file.");
 		return false;
 	}
+
 	if (!std::filesystem::is_regular_file(std::filesystem::path(request.midi_path)) ||
 		!std::filesystem::is_regular_file(std::filesystem::path(request.bank_path)))
 	{
@@ -556,6 +604,7 @@ bool read_request(AppState& state, RenderRequest& request)
 	options.voice_model = SendDlgItemMessageW(state.window, VoiceModel,
 		CB_GETCURSEL, 0, 0) == 1 ? safsyn::VoiceModel::Individual : safsyn::VoiceModel::Cohorts;
 	options.drain_tail = drain;
+
 	if (drain)
 	{
 		if (!seconds_to_frames(tail, options.sample_rate, options.maximum_tail_frames))
@@ -563,9 +612,11 @@ bool read_request(AppState& state, RenderRequest& request)
 	}
 	else if (!seconds_to_frames(tail, options.sample_rate, options.tail_frames))
 		return false;
+
 	if (maximum != 0.0 && !seconds_to_frames(maximum, options.sample_rate,
 		options.maximum_frames))
 		return false;
+
 	options.all_regions = SendDlgItemMessageW(state.window, AllRegions,
 		BM_GETCHECK, 0, 0) == BST_CHECKED;
 
@@ -589,6 +640,7 @@ bool read_request(AppState& state, RenderRequest& request)
 		(capabilities.attack && !parse_number(state.window, GetDlgItem(state.window, PhaseAttack),
 			L"Preserved attack", 0.0, 60000.0, attack)))
 		return false;
+
 	options.phase.strength = static_cast<float>(phase_strength);
 	options.phase.pool_size = static_cast<uint32_t>(pool);
 	options.phase.seed = seed;
@@ -604,17 +656,20 @@ bool read_request(AppState& state, RenderRequest& request)
 		!parse_number(state.window, GetDlgItem(state.window, LimiterRelease),
 			L"Limiter release", 0.001, 60000.0, release))
 		return false;
+
 	options.mastering.output_gain_db = gain;
 	options.mastering.limiter_enabled = SendDlgItemMessageW(state.window, LimiterEnabled,
 		BM_GETCHECK, 0, 0) == BST_CHECKED;
 	options.mastering.limiter_ceiling_db = ceiling;
 	options.mastering.limiter_lookahead_ms = lookahead;
 	options.mastering.limiter_release_ms = release;
+
 	if (!safsyn::mastering_settings_valid(options.mastering))
 	{
 		show_error(state.window, L"The mastering settings are not valid.");
 		return false;
 	}
+
 	set_text(state.output_path, request.output_path);
 	return true;
 }
@@ -627,6 +682,7 @@ bool post_stage(HWND window, std::wstring title, std::wstring detail)
 	if (!PostMessageW(window, kStageMessage, 0,
 		reinterpret_cast<LPARAM>(update.get())))
 		return false;
+
 	update.release();
 	return true;
 }
@@ -635,7 +691,9 @@ bool progress_callback(const safsyn::SmfRenderProgress& progress,
 	void* user_data) noexcept
 {
 	auto& context = *static_cast<CallbackContext*>(user_data);
-	if (context.cancel->load(std::memory_order_relaxed)) return false;
+	if (context.cancel->load(std::memory_order_relaxed))
+		return false;
+
 	try
 	{
 		const auto now = std::chrono::steady_clock::now();
@@ -659,6 +717,7 @@ bool progress_callback(const safsyn::SmfRenderProgress& progress,
 	catch (...)
 	{
 	}
+
 	return !context.cancel->load(std::memory_order_relaxed);
 }
 
@@ -672,19 +731,24 @@ void render_worker(HWND window, std::atomic_bool& cancel, RenderRequest request)
 {
 	const auto started = std::chrono::steady_clock::now();
 	auto done = std::make_unique<DoneUpdate>();
+
 	try
 	{
 		const std::string bank_path = std::filesystem::path(request.bank_path).string();
 		const std::string output_path = std::filesystem::path(request.output_path).string();
 		post_stage(window, L"Reading MIDI...", L"Validating the file and track structure");
 		safsyn::SmfFile midi;
+
 		if (!midi.load(request.midi_path))
 		{
 			done->error = diagnostics_text(midi.diagnostics());
-			if (done->error.empty()) done->error = L"Could not read the selected MIDI file.";
+			if (done->error.empty())
+				done->error = L"Could not read the selected MIDI file.";
+
 			post_done(window, std::move(done));
 			return;
 		}
+
 		if (cancel.load(std::memory_order_relaxed))
 		{
 			done->cancelled = true;
@@ -703,10 +767,13 @@ void render_worker(HWND window, std::atomic_bool& cancel, RenderRequest request)
 		if (!safsyn::analyze_smf(midi, analysis_options, done->analysis))
 		{
 			done->error = diagnostics_text(done->analysis.diagnostics);
-			if (done->error.empty()) done->error = L"The MIDI timeline could not be analyzed.";
+			if (done->error.empty())
+				done->error = L"The MIDI timeline could not be analyzed.";
+
 			post_done(window, std::move(done));
 			return;
 		}
+
 		if (cancel.load(std::memory_order_relaxed))
 		{
 			done->cancelled = true;
@@ -731,6 +798,7 @@ void render_worker(HWND window, std::atomic_bool& cancel, RenderRequest request)
 			post_done(window, std::move(done));
 			return;
 		}
+
 		if (cancel.load(std::memory_order_relaxed))
 		{
 			done->cancelled = true;
@@ -747,15 +815,19 @@ void render_worker(HWND window, std::atomic_bool& cancel, RenderRequest request)
 		done->success = safsyn::render_smf_stream(midi, done->analysis, soundfont,
 			output_path.c_str(), request.options, done->result);
 		done->cancelled = done->result.cancelled || cancel.load(std::memory_order_relaxed);
+
 		if (!done->success && !done->cancelled)
 		{
 			done->error = diagnostics_text(done->result.diagnostics);
-			if (done->error.empty()) done->error = L"Rendering failed for an unknown reason.";
+			if (done->error.empty())
+				done->error = L"Rendering failed for an unknown reason.";
 		}
+
 		std::error_code error;
 		done->output_bytes = std::filesystem::file_size(
 			std::filesystem::path(request.output_path), error);
-		if (error) done->output_bytes = 0;
+		if (error)
+			done->output_bytes = 0;
 	}
 	catch (const std::exception& error)
 	{
@@ -765,6 +837,7 @@ void render_worker(HWND window, std::atomic_bool& cancel, RenderRequest request)
 	{
 		done->error = L"Renderer error: unexpected exception.";
 	}
+
 	done->elapsed_seconds = std::chrono::duration<double>(
 		std::chrono::steady_clock::now() - started).count();
 	post_done(window, std::move(done));
@@ -776,6 +849,7 @@ std::wstring choose_open_file(HWND owner, const wchar_t* filter, HWND source)
 	const std::wstring current = control_text(source);
 	if (current.size() + 1 < buffer.size())
 		std::copy(current.begin(), current.end(), buffer.begin());
+
 	OPENFILENAMEW dialog{};
 	dialog.lStructSize = sizeof(dialog);
 	dialog.hwndOwner = owner;
@@ -793,6 +867,7 @@ std::wstring choose_output_file(HWND owner, HWND source)
 	const std::wstring current = control_text(source);
 	if (current.size() + 1 < buffer.size())
 		std::copy(current.begin(), current.end(), buffer.begin());
+
 	const wchar_t filter[] = L"Wave audio (*.wav)\0*.wav\0All files (*.*)\0*.*\0\0";
 	OPENFILENAMEW dialog{};
 	dialog.lStructSize = sizeof(dialog);
@@ -808,9 +883,13 @@ std::wstring choose_output_file(HWND owner, HWND source)
 
 void suggest_output(AppState& state)
 {
-	if (!trim(control_text(state.output_path)).empty()) return;
+	if (!trim(control_text(state.output_path)).empty())
+		return;
+
 	const std::wstring midi = trim(control_text(state.midi_path));
-	if (midi.empty()) return;
+	if (midi.empty())
+		return;
+
 	std::filesystem::path output(midi);
 	output.replace_extension(L".wav");
 	set_text(state.output_path, output.wstring());
@@ -819,6 +898,7 @@ void suggest_output(AppState& state)
 void handle_drop(AppState& state, HDROP drop)
 {
 	const UINT count = DragQueryFileW(drop, 0xffffffffU, nullptr, 0);
+
 	for (UINT index = 0; index < count; ++index)
 	{
 		const UINT length = DragQueryFileW(drop, index, nullptr, 0);
@@ -826,11 +906,14 @@ void handle_drop(AppState& state, HDROP drop)
 		DragQueryFileW(drop, index, path.data(), length + 1);
 		path.resize(length);
 		const std::wstring extension = lowercase_extension(path);
-		if (extension == L".mid") set_text(state.midi_path, path);
+		if (extension == L".mid")
+			set_text(state.midi_path, path);
 		else if (extension == L".sf2" || extension == L".sfz")
 			set_text(state.bank_path, path);
-		else if (extension == L".wav") set_text(state.output_path, path);
+		else if (extension == L".wav")
+			set_text(state.output_path, path);
 	}
+
 	DragFinish(drop);
 	suggest_output(state);
 }
@@ -838,6 +921,7 @@ void handle_drop(AppState& state, HDROP drop)
 void layout(AppState& state, int width, int height)
 {
 	const int path_width = (std::max)(300, width - 300);
+
 	for (int id : {MidiPath, BankPath, OutputPath})
 		SetWindowPos(GetDlgItem(state.window, id), nullptr, 150,
 			id == MidiPath ? 86 : id == BankPath ? 126 : 166,
@@ -900,6 +984,7 @@ void create_ui(AppState& state)
 		SettingsTabs, 32, 210, 896, 310);
 	TCITEMW item{};
 	item.mask = TCIF_TEXT;
+
 	for (const wchar_t* name : {L"Essentials", L"Phase", L"Mastering"})
 	{
 		item.pszText = const_cast<wchar_t*>(name);
@@ -1019,15 +1104,28 @@ void update_progress_ui(AppState& state, const ProgressUpdate& update)
 			format_count(preparation.total_cache_bytes / 1048576) + L" MiB");
 		return;
 	}
+
 	const wchar_t* stage = L"Preparing render...";
+
 	switch (progress.stage)
 	{
-		case safsyn::SmfRenderProgressStage::Preparing: stage = L"Preparing audio engine..."; break;
-		case safsyn::SmfRenderProgressStage::RenderingEvents: stage = L"Rendering MIDI events..."; break;
-		case safsyn::SmfRenderProgressStage::RenderingTail: stage = L"Rendering release tail..."; break;
-		case safsyn::SmfRenderProgressStage::Finalizing: stage = L"Finalizing WAV..."; break;
-		case safsyn::SmfRenderProgressStage::Complete: stage = L"Render complete"; break;
+		case safsyn::SmfRenderProgressStage::Preparing:
+			stage = L"Preparing audio engine...";
+			break;
+		case safsyn::SmfRenderProgressStage::RenderingEvents:
+			stage = L"Rendering MIDI events...";
+			break;
+		case safsyn::SmfRenderProgressStage::RenderingTail:
+			stage = L"Rendering release tail...";
+			break;
+		case safsyn::SmfRenderProgressStage::Finalizing:
+			stage = L"Finalizing WAV...";
+			break;
+		case safsyn::SmfRenderProgressStage::Complete:
+			stage = L"Render complete";
+			break;
 	}
+
 	set_text(state.status_title, stage);
 	const double fraction = progress.total_frames == 0 ? 0.0 :
 		(static_cast<double>(progress.frames_rendered) / progress.total_frames);
@@ -1054,9 +1152,12 @@ void update_progress_ui(AppState& state, const ProgressUpdate& update)
 
 void handle_done(AppState& state, DoneUpdate& done)
 {
-	if (state.worker.joinable()) state.worker.join();
+	if (state.worker.joinable())
+		state.worker.join();
+
 	set_running(state, false);
 	set_marquee(state.progress, false);
+
 	if (done.cancelled)
 	{
 		set_text(state.status_title, L"Render cancelled");
@@ -1091,12 +1192,15 @@ void handle_done(AppState& state, DoneUpdate& done)
 			<< L"  :  audio engine " << format_duration(done.result.render_ms / 1000.0);
 		set_text(state.status_metrics, summary.str());
 	}
-	if (state.closing) DestroyWindow(state.window);
+
+	if (state.closing)
+		DestroyWindow(state.window);
 }
 
 LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam)
 {
 	AppState* state = state_from(window);
+
 	switch (message)
 	{
 		case WM_NCCREATE:
@@ -1117,7 +1221,9 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 			return 0;
 		}
 		case WM_SIZE:
-			if (state) layout(*state, LOWORD(lparam), HIWORD(lparam));
+			if (state)
+				layout(*state, LOWORD(lparam), HIWORD(lparam));
+
 			return 0;
 		case WM_CTLCOLORSTATIC:
 			if (state)
@@ -1128,6 +1234,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 					? RGB(31, 41, 55) : RGB(148, 163, 184));
 				return reinterpret_cast<LRESULT>(state->background);
 			}
+
 			break;
 		case WM_ERASEBKGND:
 			if (state && state->background)
@@ -1137,6 +1244,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 				FillRect(reinterpret_cast<HDC>(wparam), &bounds, state->background);
 				return 1;
 			}
+
 			break;
 		case WM_NOTIFY:
 			if (state && reinterpret_cast<NMHDR*>(lparam)->idFrom == SettingsTabs &&
@@ -1145,19 +1253,30 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 				show_page(*state, TabCtrl_GetCurSel(state->tabs));
 				return 0;
 			}
+
 			break;
 		case WM_DROPFILES:
-			if (state && !state->running) handle_drop(*state, reinterpret_cast<HDROP>(wparam));
+			if (state && !state->running)
+				handle_drop(*state, reinterpret_cast<HDROP>(wparam));
+
 			return 0;
 		case WM_COMMAND:
-			if (!state) break;
+			if (!state)
+				break;
+
 			switch (LOWORD(wparam))
 			{
 				case BrowseMidi:
 				{
 					const wchar_t filter[] = L"MIDI files (*.mid)\0*.mid\0All files (*.*)\0*.*\0\0";
 					const std::wstring path = choose_open_file(window, filter, state->midi_path);
-					if (!path.empty()) { set_text(state->midi_path, path); suggest_output(*state); }
+
+					if (!path.empty())
+					{
+						set_text(state->midi_path, path);
+						suggest_output(*state);
+					}
+
 					return 0;
 				}
 				case BrowseBank:
@@ -1165,28 +1284,38 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 					const wchar_t filter[] =
 						L"Sound banks (*.sf2;*.sfz)\0*.sf2;*.sfz\0SoundFont 2 (*.sf2)\0*.sf2\0SFZ (*.sfz)\0*.sfz\0All files (*.*)\0*.*\0\0";
 					const std::wstring path = choose_open_file(window, filter, state->bank_path);
-					if (!path.empty()) set_text(state->bank_path, path);
+					if (!path.empty())
+						set_text(state->bank_path, path);
+
 					return 0;
 				}
 				case BrowseOutput:
 				{
 					const std::wstring path = choose_output_file(window, state->output_path);
-					if (!path.empty()) set_text(state->output_path, path);
+					if (!path.empty())
+						set_text(state->output_path, path);
+
 					return 0;
 				}
 				case PhaseMode:
 					if (HIWORD(wparam) == CBN_SELCHANGE)
 						update_phase_controls(*state);
+
 					return 0;
 				case PhaseContinuous:
 					if (HIWORD(wparam) == BN_CLICKED)
 						update_phase_controls(*state);
+
 					return 0;
 				case RenderButton:
 				{
 					RenderRequest request;
-					if (!read_request(*state, request)) return 0;
-					if (state->worker.joinable()) state->worker.join();
+					if (!read_request(*state, request))
+						return 0;
+
+					if (state->worker.joinable())
+						state->worker.join();
+
 					state->cancel.store(false, std::memory_order_relaxed);
 					SendMessageW(state->progress, PBM_SETSTATE, PBST_NORMAL, 0);
 					set_running(*state, true);
@@ -1201,6 +1330,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 					set_text(state->status_detail, L"Finishing the current block and finalizing partial audio.");
 					return 0;
 			}
+
 			break;
 		case kStageMessage:
 			if (state)
@@ -1210,6 +1340,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 				set_text(state->status_title, update->title);
 				set_text(state->status_detail, update->detail);
 			}
+
 			return 0;
 		case kProgressMessage:
 			if (state)
@@ -1217,6 +1348,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 				std::unique_ptr<ProgressUpdate> update(reinterpret_cast<ProgressUpdate*>(lparam));
 				update_progress_ui(*state, *update);
 			}
+
 			return 0;
 		case kDoneMessage:
 			if (state)
@@ -1224,6 +1356,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 				std::unique_ptr<DoneUpdate> update(reinterpret_cast<DoneUpdate*>(lparam));
 				handle_done(*state, *update);
 			}
+
 			return 0;
 		case WM_CLOSE:
 			if (state && state->running)
@@ -1236,22 +1369,28 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
 					EnableWindow(state->cancel_button, FALSE);
 					set_text(state->status_title, L"Cancelling before close...");
 				}
+
 				return 0;
 			}
+
 			DestroyWindow(window);
 			return 0;
 		case WM_DESTROY:
 			if (state)
 			{
-				if (state->worker.joinable()) state->worker.join();
+				if (state->worker.joinable())
+					state->worker.join();
+
 				DeleteObject(state->font);
 				DeleteObject(state->font_bold);
 				DeleteObject(state->font_title);
 				DeleteObject(state->background);
 			}
+
 			PostQuitMessage(0);
 			return 0;
 	}
+
 	return DefWindowProcW(window, message, wparam, lparam);
 }
 } // namespace
@@ -1272,17 +1411,21 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command)
 	window_class.hIconSm = window_class.hIcon;
 	window_class.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
 	window_class.lpszClassName = kWindowClass;
-	if (!RegisterClassExW(&window_class)) return 1;
+	if (!RegisterClassExW(&window_class))
+		return 1;
 
 	AppState state;
 	HWND window = CreateWindowExW(0, kWindowClass, L"SYNCore Renderer",
 		WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
 		980, 760, nullptr, nullptr, instance, &state);
-	if (!window) return 1;
+	if (!window)
+		return 1;
+
 	ShowWindow(window, show_command);
 	UpdateWindow(window);
 
 	MSG message{};
+
 	while (GetMessageW(&message, nullptr, 0, 0) > 0)
 	{
 		if (!IsDialogMessageW(window, &message))
@@ -1291,5 +1434,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show_command)
 			DispatchMessageW(&message);
 		}
 	}
+
 	return static_cast<int>(message.wParam);
 }

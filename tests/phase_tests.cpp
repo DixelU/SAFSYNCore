@@ -49,12 +49,14 @@ safsyn::Soundfont make_bank(const std::vector<int16_t>& samples, uint32_t sample
 	region.decay = 0.0f;
 	region.sustain = 1.0f;
 	region.release = 0.0f;
+
 	if (loop)
 	{
 		region.loop_mode = safsyn::LoopMode::Forward;
 		region.loop_start = loop_start;
 		region.loop_end = loop_end;
 	}
+
 	bank.regions.push_back(region);
 	return bank;
 }
@@ -62,6 +64,7 @@ safsyn::Soundfont make_bank(const std::vector<int16_t>& samples, uint32_t sample
 std::vector<int16_t> make_signal(size_t frames, uint8_t channels = 1)
 {
 	std::vector<int16_t> samples(frames * channels);
+
 	for (size_t frame = 0; frame < frames; ++frame)
 	{
 		const double value = 6000.0 * std::sin(2.0 * pi * 5.0 * frame / frames) +
@@ -71,6 +74,7 @@ std::vector<int16_t> make_signal(size_t frames, uint8_t channels = 1)
 		if (channels == 2)
 			samples[frame * 2 + 1] = samples[frame * 2];
 	}
+
 	return samples;
 }
 
@@ -86,30 +90,37 @@ std::vector<float> render(safsyn::SynthEngine& engine, uint32_t frames,
 		engine.render_audio(audio.data() + static_cast<size_t>(first_block) * 2,
 			frames - first_block);
 	}
+
 	return audio;
 }
 
 std::vector<double> left_channel(const std::vector<float>& audio)
 {
 	std::vector<double> result(audio.size() / 2);
+
 	for (size_t frame = 0; frame < result.size(); ++frame)
 		result[frame] = audio[frame * 2];
+
 	return result;
 }
 
 std::vector<double> dft_magnitudes(const std::vector<double>& input)
 {
 	std::vector<double> result(input.size() / 2 + 1);
+
 	for (size_t bin = 0; bin < result.size(); ++bin)
 	{
 		std::complex<double> value;
+
 		for (size_t index = 0; index < input.size(); ++index)
 		{
 			const double angle = -2.0 * pi * bin * index / input.size();
 			value += input[index] * std::complex<double>(std::cos(angle), std::sin(angle));
 		}
+
 		result[bin] = std::abs(value);
 	}
+
 	return result;
 }
 
@@ -119,20 +130,28 @@ std::vector<double> dft_magnitudes(const std::vector<double>& input)
 void reference_fft(std::vector<std::complex<double>>& values, bool inverse)
 {
 	const size_t n = values.size();
+
 	for (size_t index = 1, reverse = 0; index < n; ++index)
 	{
 		size_t bit = n >> 1;
-		for (; reverse & bit; bit >>= 1) reverse ^= bit;
+
+		for (; reverse & bit; bit >>= 1)
+			reverse ^= bit;
+
 		reverse ^= bit;
-		if (index < reverse) std::swap(values[index], values[reverse]);
+		if (index < reverse)
+			std::swap(values[index], values[reverse]);
 	}
+
 	for (size_t length = 2; length <= n; length *= 2)
 	{
 		const double angle = (inverse ? 2.0 : -2.0) * pi / static_cast<double>(length);
 		const std::complex<double> step(std::cos(angle), std::sin(angle));
+
 		for (size_t start = 0; start < n; start += length)
 		{
 			std::complex<double> factor(1.0, 0.0);
+
 			for (size_t offset = 0; offset < length / 2; ++offset)
 			{
 				const auto even = values[start + offset];
@@ -143,8 +162,10 @@ void reference_fft(std::vector<std::complex<double>>& values, bool inverse)
 			}
 		}
 	}
+
 	if (inverse)
-		for (auto& value : values) value /= static_cast<double>(n);
+		for (auto& value : values)
+			value /= static_cast<double>(n);
 }
 
 void test_preparation_matches_reference_fft()
@@ -152,8 +173,10 @@ void test_preparation_matches_reference_fft()
 	for (const size_t frames : {size_t{32767}, size_t{32768}, size_t{32769}, size_t{65537}, size_t{131073}})
 	{
 		std::vector<int16_t> pcm(frames * 2);
+
 		for (size_t index = 0; index < pcm.size(); ++index)
 			pcm[index] = static_cast<int16_t>(static_cast<int32_t>((index * 1664525ULL) % 60001) - 30000);
+
 		auto bank = make_bank(pcm, 48000, 2);
 		safsyn::PhaseProcessor processor;
 		safsyn::PhaseSettings phase;
@@ -161,19 +184,31 @@ void test_preparation_matches_reference_fft()
 		processor.configure(phase);
 		check(processor.prepare(bank.regions), "reference FFT fixture prepares");
 		const auto state = processor.assign(bank.regions.front(), 0, 17, 0, 60);
+
 		for (size_t channel = 0; channel < 2; ++channel)
 		{
 			size_t padded_size = 1;
-			while (padded_size < frames * 2) padded_size *= 2;
+
+			while (padded_size < frames * 2)
+				padded_size *= 2;
+
 			std::vector<std::complex<double>> analytic(padded_size);
+
 			for (size_t index = 0; index < frames; ++index)
 				analytic[index] = static_cast<double>(pcm[index * 2 + channel]) / 32768.0;
+
 			reference_fft(analytic, false);
-			for (size_t bin = 1; bin < padded_size / 2; ++bin) analytic[bin] *= 2.0;
-			for (size_t bin = padded_size / 2 + 1; bin < padded_size; ++bin) analytic[bin] = {};
+
+			for (size_t bin = 1; bin < padded_size / 2; ++bin)
+				analytic[bin] *= 2.0;
+
+			for (size_t bin = padded_size / 2 + 1; bin < padded_size; ++bin)
+				analytic[bin] = {};
+
 			reference_fft(analytic, true);
 			const float* quadrature = channel ? state.quadrature_right : state.quadrature_left;
 			bool exact = quadrature != nullptr;
+
 			for (size_t index = 0; exact && index < frames; ++index)
 				exact = std::bit_cast<uint32_t>(quadrature[index]) ==
 					std::bit_cast<uint32_t>(static_cast<float>(analytic[index].imag()));
@@ -217,6 +252,7 @@ void test_determinism_and_block_invariance()
 	auto continuous = settings(safsyn::PhaseMode::Analytic, 1, 99);
 	continuous.continuous = true;
 	cases.push_back(continuous);
+
 	for (const auto& phase : cases)
 	{
 		safsyn::SynthEngine whole(12700, 8), split(12700, 8);
@@ -251,8 +287,10 @@ void test_pool_one_is_mutually_coherent()
 	const auto one = render(single, 128);
 	const auto two = render(doubled, 128);
 	bool exact_double = true;
+
 	for (size_t index = 0; index < one.size(); ++index)
 		exact_double = exact_double && two[index] == one[index] * 2.0f;
+
 	check(exact_double, "analytic pool size one keeps repeated triggers mutually coherent");
 	check(doubled.phase_cache_stats().cached_variants == 1,
 		"analytic pool one uses one transformed phase identity");
@@ -262,12 +300,14 @@ void test_pool_sizes_generate_distinct_variants()
 {
 	auto bank = make_bank(make_signal(32), 3200);
 	uint64_t previous = 0;
+
 	for (uint32_t pool : {8u, 32u, 64u})
 	{
 		safsyn::SynthEngine engine(3200, 1);
 		engine.set_soundfont(&bank);
 		engine.set_phase_settings(settings(safsyn::PhaseMode::Analytic, pool, 77));
 		constexpr uint32_t message = 0x00643c90;
+
 		for (uint32_t event = 0; event < 2048; ++event)
 			engine.consume_short_messages(&message, 1, event); // Distinct onset identities.
 		const auto count = engine.phase_cache_stats().cached_variants;
@@ -275,6 +315,7 @@ void test_pool_sizes_generate_distinct_variants()
 			"larger analytic pools deterministically expose more distinct angles");
 		previous = count;
 	}
+
 	check(previous == 64, "pool size 64 reaches all deterministic angles");
 }
 
@@ -290,6 +331,7 @@ void test_pool_rotations_are_reused_exactly()
 	safsyn::PhaseProcessor warm;
 	warm.configure(phase);
 	bool exact = true;
+
 	for (int pass = 0; pass < 2; ++pass)
 		for (uint64_t onset = 0; onset < 48; ++onset)
 			for (const auto* bank : {&mono, &stereo})
@@ -315,6 +357,7 @@ void test_continuous_analytic_is_not_pool_quantized()
 {
 	auto bank = make_bank(make_signal(96), 9600);
 	std::array<std::vector<float>, 3> outputs;
+
 	for (size_t advance = 0; advance < outputs.size(); ++advance)
 	{
 		safsyn::SynthEngine engine(9600, 4);
@@ -322,6 +365,7 @@ void test_continuous_analytic_is_not_pool_quantized()
 		auto phase = settings(safsyn::PhaseMode::Analytic, 1, 42);
 		phase.continuous = true;
 		engine.set_phase_settings(phase);
+
 		for (size_t dummy = 0; dummy < advance; ++dummy)
 			render(engine, 1); // advance onset identity without starting a voice
 		engine.note_on(0, 60, 100);
@@ -329,6 +373,7 @@ void test_continuous_analytic_is_not_pool_quantized()
 		check(engine.phase_cache_stats().cached_variants == 0,
 			"continuous analytic mode does not use finite cached angles");
 	}
+
 	check(outputs[0] != outputs[1] && outputs[1] != outputs[2] && outputs[0] != outputs[2],
 		"continuous analytic angles vary beyond a pool of one");
 }
@@ -342,12 +387,14 @@ void test_analytic_unison_onsets()
 		safsyn::SynthEngine single(12800, 16), repeated(12800, 16), batched(12800, 16);
 		auto phase = settings(safsyn::PhaseMode::Analytic, 64, 42);
 		phase.continuous = continuous;
+
 		for (auto* engine : {&single, &repeated, &batched})
 		{
 			engine->set_soundfont(&bank);
 			engine->set_voice_model(model);
 			engine->set_phase_settings(phase);
 		}
+
 		single.note_on(0, 60, 100);
 		repeated.note_on(0, 60, 100);
 		repeated.note_on(1, 59, 100); // unrelated serial between same-onset unisons
@@ -357,6 +404,7 @@ void test_analytic_unison_onsets()
 		const auto two = render(repeated, 32);
 		const auto batch = render(batched, 32);
 		bool doubled = true;
+
 		for (size_t i = 0; i < one.size(); ++i)
 			doubled = doubled && std::abs(two[i] - 2.0f * one[i]) < 1e-6f
 				&& std::abs(batch[i] - two[i]) < 1e-6f;
@@ -367,11 +415,13 @@ void test_analytic_unison_onsets()
 		const auto released = render(repeated, 32);
 		const auto batch_released = render(batched, 32);
 		bool matches = true;
+
 		for (size_t i = 0; i < survivor.size(); ++i)
 			matches = matches && std::abs(survivor[i] - released[i]) < 1e-6f
 				&& std::abs(survivor[i] - batch_released[i]) < 1e-6f;
 		check(matches, "later partial note-off reconstructs the original analytic onset phase");
 	}
+
 	for (bool continuous : {false, true})
 	{
 		auto bank = make_bank(make_signal(128), 12800);
@@ -384,6 +434,7 @@ void test_analytic_unison_onsets()
 		check(reference.cosine == layer.cosine && reference.sine == layer.sine,
 			"analytic sample layers share the same angle");
 		bool other_onset = false, other_key = false, other_channel = false, negative_cosine = false;
+
 		for (uint64_t i = 1; i < 64; ++i)
 		{
 			const auto onset = processor.assign(bank.regions[0], 0, i, 0, 60);
@@ -394,6 +445,7 @@ void test_analytic_unison_onsets()
 			other_channel |= channel.sine != reference.sine;
 			negative_cosine |= onset.cosine < 0.0f;
 		}
+
 		check(other_onset && other_key && other_channel && negative_cosine,
 			"analytic groups retain random full-range angles across onsets, keys and channels");
 	}
@@ -413,16 +465,20 @@ void test_analytic_source_ticks()
 			engine.set_soundfont(&bank);
 			engine.set_voice_model(model);
 			engine.set_phase_settings(phase);
-			if (delay) render(engine, delay);
+			if (delay)
+				render(engine, delay);
+
 			engine.consume_short_messages(&message, 1, tick);
 			return render(engine, 128);
 		};
+
 		check(capture(42, 0) == capture(42, 17),
 			"same source tick retains its angle across different render frames");
 		check(capture(42, 0) != capture(43, 0),
 			"different source ticks retain independent angles within one render frame");
 
 		safsyn::SynthEngine single(12800, 16), mixed(12800, 16);
+
 		for (auto* engine : {&single, &mixed})
 		{
 			engine->set_soundfont(&bank);
@@ -430,14 +486,17 @@ void test_analytic_source_ticks()
 			engine->set_phase_settings(phase);
 			engine->consume_short_messages(&message, 1, 42);
 		}
+
 		mixed.consume_short_messages(&message, 1, 43);
 		render(single, 32);
 		render(mixed, 32);
 		mixed.note_off(0, 60);
 		const auto expected = render(single, 32), actual = render(mixed, 32);
 		bool matches = true;
+
 		for (size_t i = 0; i < expected.size(); ++i)
 			matches = matches && std::abs(expected[i] - actual[i]) < 1e-6f;
+
 		check(matches, "partial note-off subtracts the correct source-tick phase after cohort merging");
 	}
 }
@@ -448,6 +507,7 @@ void test_analytic_rotation_preserves_periodic_tone()
 	// same tone shifted in phase and the energy scale stays at unity.
 	constexpr size_t frames = 64;
 	std::vector<int16_t> samples(frames);
+
 	for (size_t index = 0; index < frames; ++index)
 		samples[index] = static_cast<int16_t>(std::llround(
 			12000.0 * std::sin(2.0 * pi * 4.0 * index / frames)));
@@ -463,15 +523,18 @@ void test_analytic_rotation_preserves_periodic_tone()
 	const auto original = left_channel(render(coherent, 640));
 	const auto changed = left_channel(render(rotated, 640));
 	double original_energy = 0.0, changed_energy = 0.0, difference = 0.0;
+
 	for (size_t index = frames; index < original.size(); ++index)
 	{
 		original_energy += original[index] * original[index];
 		changed_energy += changed[index] * changed[index];
 		difference += (changed[index] - original[index]) * (changed[index] - original[index]);
 	}
+
 	const double ratio = std::sqrt(changed_energy / original_energy);
 	if (std::abs(ratio - 1.0) >= 1e-3)
 		std::cerr << "Analytic periodic tone RMS ratio: " << ratio << '\n';
+
 	check(std::abs(ratio - 1.0) < 1e-3, "analytic rotation preserves the RMS of a periodic tone");
 	check(difference > original_energy * 1e-4, "analytic rotation shifts the periodic tone's phase");
 	const auto original_magnitude = dft_magnitudes(std::vector<double>(original.begin() + frames,
@@ -513,6 +576,7 @@ void test_stereo_uses_one_phase_sheet()
 	const auto audio = render(engine, 64);
 	bool linked = true;
 	float worst_ratio = 0.0f;
+
 	for (size_t frame = 0; frame < 64; ++frame)
 		if (std::abs(audio[frame * 2]) > 1e-6f)
 		{
@@ -522,16 +586,19 @@ void test_stereo_uses_one_phase_sheet()
 		}
 	if (!linked)
 		std::cerr << "Stereo worst shared-sheet ratio error: " << worst_ratio << '\n';
+
 	check(linked, "stereo partners receive the same analytic rotation");
 }
 
 void test_loop_seams_and_render_cache_stability()
 {
 	std::vector<int16_t> samples(64);
+
 	for (size_t index = 0; index < samples.size(); ++index)
 		samples[index] = static_cast<int16_t>(std::llround(
 			10000.0 * std::sin(2.0 * pi * index / 16.0)));
 	auto bank = make_bank(samples, 64, 1, true, 16, 48);
+
 	for (const bool continuous : {false, true})
 	{
 		safsyn::SynthEngine engine(64, 2);
@@ -547,6 +614,7 @@ void test_loop_seams_and_render_cache_stability()
 			before.cached_variants == after.cached_variants,
 			"render_audio constructs no phase cache entries or angles");
 		float largest_seam = 0.0f;
+
 		for (size_t frame : {48u, 80u, 112u})
 			largest_seam = (std::max)(largest_seam,
 				std::abs(audio[frame * 2] - audio[(frame - 1) * 2]));
@@ -564,11 +632,13 @@ void test_voice_stealing_does_not_reassign_survivor_phases()
 	explicit_stop.set_soundfont(&bank);
 	stolen.set_phase_settings(phase);
 	explicit_stop.set_phase_settings(phase);
+
 	for (uint8_t note : {60, 61, 62})
 	{
 		stolen.note_on(0, note, 100);
 		explicit_stop.note_on(0, note, 100);
 	}
+
 	explicit_stop.note_off(0, 61);
 	check(stolen.stats().stolen_voices == 1, "voice-stealing fixture actually steals one voice");
 	check(render(stolen, 96) == render(explicit_stop, 96),
@@ -578,6 +648,7 @@ void test_voice_stealing_does_not_reassign_survivor_phases()
 void test_modes_preserve_timing_and_voice_counts()
 {
 	auto bank = make_bank(make_signal(96), 9600);
+
 	for (const auto mode : {safsyn::PhaseMode::Coherent, safsyn::PhaseMode::Analytic})
 	{
 		safsyn::SynthEngine engine(9600, 8);
@@ -606,11 +677,13 @@ void test_seed_changes_only_phase_assignment()
 	second_phase.continuous = true;
 	first.set_phase_settings(first_phase);
 	second.set_phase_settings(second_phase);
+
 	for (uint8_t note : {60, 61, 62})
 	{
 		first.note_on(0, note, 100);
 		second.note_on(0, note, 100);
 	}
+
 	const auto first_audio = render(first, 96, 17);
 	const auto second_audio = render(second, 96, 31);
 	check(first.stats().started_voices == second.stats().started_voices &&
@@ -619,24 +692,33 @@ void test_seed_changes_only_phase_assignment()
 	check(first_audio != second_audio,
 		"changing phase seed changes deterministic phase assignment");
 }
+
 void test_preparation_preserves_audio_and_warms_all_variants()
 {
 	auto bank = make_bank(make_signal(127, 2), 12700, 2, true, 19, 113);
 	bank.regions.push_back(bank.regions.front()); // Same sample identity, two layers.
 	std::vector<safsyn::PhaseSettings> cases;
+
 	for (const auto mode : {safsyn::PhaseMode::Coherent, safsyn::PhaseMode::Analytic})
 		cases.push_back(settings(mode, 4, 0xabc));
+
 	auto continuous = settings(safsyn::PhaseMode::Analytic, 4, 0xabc);
-	continuous.continuous = true; cases.push_back(continuous);
+	continuous.continuous = true;
+	cases.push_back(continuous);
+
 	for (auto phase : cases)
 	{
 		phase.preserve_attack_ms = 1;
 		safsyn::SynthEngine lazy(12700, 1), prepared(12700, 1);
+
 		for (auto* engine : {&lazy, &prepared})
 		{
-			engine->set_soundfont(&bank); engine->set_phase_settings(phase);
-			engine->set_voice_model(safsyn::VoiceModel::Cohorts, 512); engine->set_render_threads(4);
+			engine->set_soundfont(&bank);
+			engine->set_phase_settings(phase);
+			engine->set_voice_model(safsyn::VoiceModel::Cohorts, 512);
+			engine->set_render_threads(4);
 		}
+
 		safsyn::PhasePreparationProgress last;
 		safsyn::PhasePreparationOptions preparation;
 		preparation.progress = [&](const auto& progress) { last = progress; };
@@ -654,11 +736,16 @@ void test_preparation_preserves_audio_and_warms_all_variants()
 					static_cast<uint8_t>(40 + i % 70), 3);
 		check(render(lazy, 64) == render(prepared, 64), "prepared onset/parallel mix is bit-identical to lazy rendering");
 		check(prepared.stats().parallel_render_calls > 0, "prepared phase fixture exercises worker mixing");
+
 		for (unsigned ch = 0; ch < 16; ++ch)
 			for (uint8_t note : {60, 61, 62})
-				for (auto* engine : {&lazy, &prepared}) engine->note_off(static_cast<uint8_t>(ch), note);
+				for (auto* engine : {&lazy, &prepared})
+					engine->note_off(static_cast<uint8_t>(ch), note);
+
 		check(render(lazy, 64) == render(prepared, 64), "prepared note-off reconstruction preserves audio");
-		prepared.reset(); prepared.note_on(0, 60, 127); render(prepared, 64);
+		prepared.reset();
+		prepared.note_on(0, 60, 127);
+		render(prepared, 64);
 		check(prepared.phase_cache_stats().cache_bytes == warm.cache_bytes &&
 			prepared.phase_cache_stats().preprocessing_ms == warm.preprocessing_ms && prepared.phase_cache_stats().failures == 0,
 			"notes, note-offs, and panic/reset perform no further phase preprocessing");
@@ -671,6 +758,7 @@ void test_parallel_preparation_matches_serial()
 {
 	safsyn::Soundfont bank;
 	bank.sfz_pcm.reserve(8);
+
 	for (uint32_t index = 0; index < 6; ++index)
 	{
 		const uint8_t channels = index % 3 == 1 ? 2 : 1;
@@ -686,23 +774,28 @@ void test_parallel_preparation_matches_serial()
 		region.lo_key = region.hi_key = static_cast<uint8_t>(60 + index);
 		region.attack = region.decay = region.hold = 0.0f;
 		region.sustain = 1.0f;
+
 		if (index % 2 == 0)
 		{
 			region.loop_mode = safsyn::LoopMode::Forward;
 			region.loop_start = 100 + index;
 			region.loop_end = static_cast<uint32_t>(frames) - 3 * index; // Mostly non-power-of-two.
 		}
+
 		bank.regions.push_back(region);
 	}
+
 	auto phase = settings(safsyn::PhaseMode::Analytic, 8, 31);
 	phase.continuous = true;
 	safsyn::SynthEngine serial(12800, 16), parallel(12800, 16);
+
 	for (auto* engine : {&serial, &parallel})
 	{
 		engine->set_voice_model(safsyn::VoiceModel::Cohorts);
 		engine->set_soundfont(&bank);
 		engine->set_phase_settings(phase);
 	}
+
 	const auto caller = std::this_thread::get_id();
 	bool off_thread = false;
 	safsyn::PhasePreparationProgress serial_last, parallel_last;
@@ -712,12 +805,14 @@ void test_parallel_preparation_matches_serial()
 		off_thread |= std::this_thread::get_id() != caller;
 		serial_last = progress;
 	};
+
 	check(serial.prepare_playback(64, options), "serial preparation succeeds");
 	options.threads = 4;
 	options.progress = [&](const auto& progress) {
 		off_thread |= std::this_thread::get_id() != caller;
 		parallel_last = progress;
 	};
+
 	check(parallel.prepare_playback(64, options), "parallel preparation succeeds");
 	check(!off_thread, "preparation progress is reported on the calling thread");
 	check(parallel_last.completed == parallel_last.total && parallel_last.total == 6 &&
@@ -727,6 +822,7 @@ void test_parallel_preparation_matches_serial()
 	for (auto* engine : {&serial, &parallel})
 		for (uint8_t note = 60; note < 66; ++note)
 			engine->note_on(0, note, 100);
+
 	check(render(serial, 2048) == render(parallel, 2048),
 		"parallel preparation builds a bit-identical analytic cache");
 }
@@ -734,42 +830,69 @@ void test_parallel_preparation_matches_serial()
 void test_preparation_budget_and_cancellation()
 {
 	auto bank = make_bank(make_signal(127), 12700);
+
 	for (uint64_t layer = 1; layer < 4; ++layer)
 	{
 		auto region = bank.regions.front();
 		region.logical_sample_id += layer; // Distinct samples, one transform each.
 		bank.regions.push_back(region);
 	}
+
 	safsyn::PhaseProcessor processor;
 	processor.configure(settings(safsyn::PhaseMode::Analytic, 4));
-	safsyn::PhasePreparationOptions options; options.maximum_cache_bytes = 1;
+	safsyn::PhasePreparationOptions options;
+	options.maximum_cache_bytes = 1;
 	bool rejected = false;
-	try { processor.prepare(bank.regions, options); } catch (const std::length_error&) { rejected = true; }
+
+	try
+	{
+		processor.prepare(bank.regions, options);
+	}
+	catch (const std::length_error&)
+	{
+		rejected = true;
+	}
+
 	check(rejected && processor.stats().cache_bytes == 0 && processor.stats().cached_samples == 0,
 		"oversized phase caches fail before any cache entry or PCM allocation");
 	std::stop_source stop;
-	options = {}; options.stop = stop.get_token(); options.threads = 1;
-	options.progress = [&](const auto& p) { if (p.completed == 1) stop.request_stop(); };
+	options = {};
+	options.stop = stop.get_token();
+	options.threads = 1;
+	options.progress = [&](const auto& p)
+	{
+		if (p.completed == 1)
+			stop.request_stop();
+	};
+
 	check(!processor.prepare(bank.regions, options), "preparation stops between samples");
 	check(processor.stats().analytic_samples == 1 && processor.stats().failures == 0,
 		"cancelled preparation keeps completed samples without coherent fallback");
 	check(processor.prepare(bank.regions) && processor.stats().analytic_samples == 4,
 		"partially prepared cache can resume safely");
-	processor.clear(); processor.configure(settings(safsyn::PhaseMode::Analytic));
+	processor.clear();
+	processor.configure(settings(safsyn::PhaseMode::Analytic));
 	auto large = make_bank(make_signal(1048576), 48000);
-	std::atomic<bool> begun{false}; std::stop_source interrupt;
-	options = {}; options.stop = interrupt.get_token();
+	std::atomic<bool> begun{false};
+	std::stop_source interrupt;
+	options = {};
+	options.stop = interrupt.get_token();
 	options.progress = [&](const auto&) { begun.store(true); };
 	std::jthread canceller([&] {
-		while (!begun.load()) std::this_thread::yield();
-		std::this_thread::sleep_for(std::chrono::milliseconds(10)); interrupt.request_stop();
+		while (!begun.load())
+			std::this_thread::yield();
+
+		std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		interrupt.request_stop();
 	});
+
 	const auto started = std::chrono::steady_clock::now();
 	check(!processor.prepare(large.regions, options), "long FFT preparation is cancellable inside the first sample");
 	check(std::chrono::steady_clock::now() - started < std::chrono::seconds(5), "FFT cancellation is prompt");
 	check(processor.stats().analytic_samples == 0 && processor.stats().cache_bytes == 0 && processor.stats().failures == 0,
 		"cancelled FFT does not publish partial PCM or report a playback fallback");
 }
+
 // Every pointer, rotation and scale an assignment exposes, bit for bit.
 bool same_analytic_state(safsyn::PhaseProcessor& left, safsyn::PhaseProcessor& right,
 	const safsyn::Soundfont& bank)
@@ -777,6 +900,7 @@ bool same_analytic_state(safsyn::PhaseProcessor& left, safsyn::PhaseProcessor& r
 	for (size_t id = 0; id < bank.regions.size(); ++id)
 	{
 		const auto& region = bank.regions[id];
+
 		for (uint64_t onset = 0; onset < 16; ++onset)
 		{
 			const auto a = left.assign(region, id, onset, 0, 60);
@@ -789,6 +913,7 @@ bool same_analytic_state(safsyn::PhaseProcessor& left, safsyn::PhaseProcessor& r
 				return false;
 		}
 	}
+
 	return true;
 }
 
@@ -818,8 +943,10 @@ void test_disk_cache_round_trip()
 	const auto phase = settings(safsyn::PhaseMode::Analytic, 8, 11);
 	auto count_files = [&] {
 		size_t files = 0;
+
 		for (const auto& item : fs::directory_iterator(directory))
 			files += item.path().extension() == ".safphase";
+
 		return files;
 	};
 
@@ -852,6 +979,7 @@ void test_disk_cache_round_trip()
 	for (const auto& item : fs::directory_iterator(directory))
 		if (item.path().extension() == ".safphase")
 			fs::resize_file(item.path(), fs::file_size(item.path()) - 4);
+
 	options.maximum_disk_cache_bytes = 1;
 	safsyn::PhaseProcessor damaged;
 	damaged.configure(phase);
@@ -899,11 +1027,13 @@ int main()
 	test_parallel_preparation_matches_serial();
 	test_preparation_budget_and_cancellation();
 	test_disk_cache_round_trip();
+
 	if (failures != 0)
 	{
 		std::cerr << failures << " phase test(s) failed\n";
 		return 1;
 	}
+
 	std::cout << "All phase policy tests passed\n";
 	return 0;
 }

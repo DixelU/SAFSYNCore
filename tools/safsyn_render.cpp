@@ -40,11 +40,13 @@ safsyn::Soundfont make_demo_soundfont(uint32_t sample_rate, bool loop)
 	const uint32_t frames = sample_rate;
 	soundfont.sfz_pcm.emplace_back(frames);
 	auto& pcm = soundfont.sfz_pcm.back();
+
 	for (uint32_t frame = 0; frame < frames; ++frame)
 	{
 		const double phase = 2.0 * 3.14159265358979323846 * 440.0 * frame / sample_rate;
 		pcm[frame] = static_cast<int16_t>(std::sin(phase) * 16384.0);
 	}
+
 	safsyn::SampleRegion region;
 	region.logical_sample_id = 1;
 	region.pcm = pcm.data();
@@ -67,6 +69,7 @@ Script make_chord_script(uint32_t sample_rate)
 	auto at = [sample_rate](double seconds) {
 		return static_cast<uint64_t>(std::llround(seconds * sample_rate));
 	};
+
 	Script script;
 	script.events = {
 		{at(0.00), true, 60, 104}, {at(0.00), true, 64, 96},
@@ -79,6 +82,7 @@ Script make_chord_script(uint32_t sample_rate)
 		{at(2.00), true, 67, 100}, {at(2.75), false, 59, 0},
 		{at(2.75), false, 62, 0}, {at(2.75), false, 67, 0}
 	};
+
 	script.total_frames = static_cast<uint64_t>(sample_rate) * 4;
 	script.dispatch_hz = 1.0;
 	script.name = "chords";
@@ -89,6 +93,7 @@ Script make_repeated_script(uint32_t sample_rate, double repeat_hz, uint32_t cou
 {
 	Script script;
 	script.events.reserve(count);
+
 	for (uint32_t index = 0; index < count; ++index)
 		script.events.push_back({static_cast<uint64_t>(std::llround(
 			index * static_cast<double>(sample_rate) / repeat_hz)), true, 69, 110});
@@ -101,8 +106,12 @@ Script make_repeated_script(uint32_t sample_rate, double repeat_hz, uint32_t cou
 
 safsyn::PhaseMode parse_phase_mode(const std::string& value)
 {
-	if (value == "coherent" || value == "direct") return safsyn::PhaseMode::Coherent;
-	if (value == "analytic") return safsyn::PhaseMode::Analytic;
+	if (value == "coherent" || value == "direct")
+		return safsyn::PhaseMode::Coherent;
+
+	if (value == "analytic")
+		return safsyn::PhaseMode::Analytic;
+
 	throw std::invalid_argument("unknown phase mode");
 }
 
@@ -110,9 +119,12 @@ const char* phase_mode_name(safsyn::PhaseMode mode)
 {
 	switch (mode)
 	{
-	case safsyn::PhaseMode::Coherent: return "coherent";
-	case safsyn::PhaseMode::Analytic: return "analytic";
+	case safsyn::PhaseMode::Coherent:
+		return "coherent";
+	case safsyn::PhaseMode::Analytic:
+		return "analytic";
 	}
+
 	return "unknown";
 }
 
@@ -128,9 +140,11 @@ bool seconds_to_frames(double seconds, uint32_t sample_rate, uint64_t& frames)
 {
 	if (!std::isfinite(seconds) || seconds < 0.0)
 		return false;
+
 	const long double exact = static_cast<long double>(seconds) * sample_rate;
 	if (exact > static_cast<long double>((std::numeric_limits<uint64_t>::max)()) - 0.5L)
 		return false;
+
 	frames = static_cast<uint64_t>(std::floor(exact + 0.5L));
 	return true;
 }
@@ -143,6 +157,7 @@ void print_smf_diagnostics(const std::vector<safsyn::SmfDiagnostic>& diagnostics
 			? "error" : "warning");
 		if (diagnostic.track != UINT32_MAX)
 			std::cerr << " track=" << diagnostic.track;
+
 		std::cerr << " offset=" << diagnostic.byte_offset << ": " << diagnostic.message << '\n';
 	}
 }
@@ -167,6 +182,7 @@ void print_smf_analysis(const safsyn::SmfAnalysis& analysis, uint32_t sample_rat
 			<< static_cast<unsigned>(analysis.header.ticks_per_frame) << ')';
 	else
 		std::cout << "PPQN(" << analysis.header.ppqn << ')';
+
 	std::cout << " duration_frames=" << analysis.duration_frames
 		<< " duration_seconds=" << static_cast<double>(analysis.duration_frames) / sample_rate
 		<< " events=" << analysis.total_events
@@ -199,36 +215,50 @@ void print_smf_analysis(const safsyn::SmfAnalysis& analysis, uint32_t sample_rat
 		<< " event_throughput=" << throughput << "_events_per_second\n";
 	std::cout << "bank_program_usage=";
 	const size_t shown = (std::min)(analysis.bank_program_usage.size(), size_t{64});
+
 	for (size_t index = 0; index < shown; ++index)
 	{
 		const auto& usage = analysis.bank_program_usage[index];
-		if (index != 0) std::cout << ';';
+		if (index != 0)
+			std::cout << ';';
+
 		std::cout << "ch" << static_cast<unsigned>(usage.channel + 1) << ':' << usage.bank << '/'
 			<< static_cast<unsigned>(usage.program) << '(' << usage.note_ons << ')';
 	}
+
 	if (shown < analysis.bank_program_usage.size())
 		std::cout << ";+" << (analysis.bank_program_usage.size() - shown) << "_more";
+
 	std::cout << '\n';
 	auto print_histogram = [](const char* name,
 		const std::vector<safsyn::SmfGroupHistogramEntry>& histogram) {
 		std::cout << name << '=';
 		const size_t shown_entries = (std::min)(histogram.size(), size_t{64});
+
 		for (size_t index = 0; index < shown_entries; ++index)
 		{
-			if (index != 0) std::cout << ';';
+			if (index != 0)
+				std::cout << ';';
+
 			const auto& entry = histogram[index];
 			std::cout << entry.group_size << 'x' << entry.groups << '(' << entry.events << ')';
 		}
+
 		if (shown_entries < histogram.size())
 			std::cout << ";+" << (histogram.size() - shown_entries) << "_more";
+
 		std::cout << '\n';
 	};
+
 	print_histogram("note_on_group_histogram", analysis.note_on_group_histogram);
 	print_histogram("note_off_group_histogram", analysis.note_off_group_histogram);
 	std::cout << "controller_histogram=";
+
 	for (size_t index = 0; index < analysis.controller_usage.size(); ++index)
 	{
-		if (index != 0) std::cout << ';';
+		if (index != 0)
+			std::cout << ';';
+
 		const auto& usage = analysis.controller_usage[index];
 		std::cout << "ch" << static_cast<unsigned>(usage.channel + 1)
 			<< ":cc" << static_cast<unsigned>(usage.controller)
@@ -236,7 +266,9 @@ void print_smf_analysis(const safsyn::SmfAnalysis& analysis, uint32_t sample_rat
 			<< ',' << static_cast<unsigned>(usage.maximum_value) << "]@"
 			<< usage.first_sample << '-' << usage.last_sample;
 	}
+
 	std::cout << '\n';
+
 	for (const auto& entry : analysis.controller_trace)
 		std::cout << "controller_trace"
 			<< " tick=" << entry.tick
@@ -271,6 +303,7 @@ int run_smf(int argc, char** argv)
 		{
 			if (argc < 4)
 				return 2;
+
 			bank_path = argv[2];
 			output_path = argv[3];
 			option_index = 4;
@@ -296,10 +329,12 @@ int run_smf(int argc, char** argv)
 		uint32_t block_frames = 256;
 		safsyn::PhaseSettings phase_settings;
 		safsyn::MasteringSettings mastering_settings;
+
 		for (int index = option_index; index < argc; ++index)
 		{
 			const std::string option = argv[index];
-			if (option == "--analyze" || option == "--dry-run") analysis_only = true;
+			if (option == "--analyze" || option == "--dry-run")
+				analysis_only = true;
 			else if (option == "--sample-rate" && index + 1 < argc)
 				sample_rate = static_cast<uint32_t>(std::stoul(argv[++index]));
 			else if (option == "--voices" && index + 1 < argc)
@@ -316,7 +351,8 @@ int run_smf(int argc, char** argv)
 				bank = static_cast<uint32_t>(std::stoul(argv[++index]));
 			else if (option == "--program" && index + 1 < argc)
 				program = static_cast<uint32_t>(std::stoul(argv[++index]));
-			else if (option == "--all-regions") all_regions = true;
+			else if (option == "--all-regions")
+				all_regions = true;
 			else if (option == "--tail-seconds" && index + 1 < argc)
 				tail_seconds = std::stod(argv[++index]);
 			else if (option == "--drain-tail")
@@ -354,7 +390,8 @@ int run_smf(int argc, char** argv)
 				phase_settings.strength = std::stof(argv[++index]);
 			else if (option == "--phase-pool" && index + 1 < argc)
 				phase_settings.pool_size = static_cast<uint32_t>(std::stoul(argv[++index]));
-			else if (option == "--phase-continuous") phase_settings.continuous = true;
+			else if (option == "--phase-continuous")
+				phase_settings.continuous = true;
 			else if (option == "--phase-seed" && index + 1 < argc)
 				phase_settings.seed = std::stoull(argv[++index]);
 			else if (option == "--phase-preserve-attack-ms" && index + 1 < argc)
@@ -392,11 +429,13 @@ int run_smf(int argc, char** argv)
 		}
 
 		safsyn::SmfFile midi;
+
 		if (!midi.load(midi_path.c_str()))
 		{
 			print_smf_diagnostics(midi.diagnostics());
 			return 1;
 		}
+
 		safsyn::SmfAnalysisOptions analysis_options;
 		analysis_options.sample_rate = sample_rate;
 		analysis_options.initial_bank = static_cast<uint16_t>(bank);
@@ -415,6 +454,7 @@ int run_smf(int argc, char** argv)
 		print_smf_diagnostics(analysis.diagnostics);
 		if (!analyzed)
 			return 1;
+
 		print_smf_analysis(analysis, sample_rate, analysis_ms, maximum_frames);
 		if (analysis_only)
 			return 0;
@@ -455,6 +495,7 @@ int run_smf(int argc, char** argv)
 		print_smf_diagnostics(result.diagnostics);
 		if (!rendered)
 			return 1;
+
 		const uint64_t onset_cohorts = result.engine.logical_voices_started -
 			result.engine.logical_voices_merged;
 		const double cohort_compression = onset_cohorts == 0 ? 0.0 :
@@ -535,9 +576,12 @@ AudioMetrics measure_audio(const std::vector<float>& audio, uint32_t sample_rate
 	double dispatch_hz)
 {
 	AudioMetrics metrics;
-	if (audio.empty()) return metrics;
+	if (audio.empty())
+		return metrics;
+
 	double sum_squares = 0.0;
 	std::vector<double> mono(audio.size() / 2);
+
 	for (size_t frame = 0; frame < mono.size(); ++frame)
 	{
 		const float left = audio[frame * 2];
@@ -546,21 +590,27 @@ AudioMetrics measure_audio(const std::vector<float>& audio, uint32_t sample_rate
 		sum_squares += static_cast<double>(left) * left + static_cast<double>(right) * right;
 		mono[frame] = (static_cast<double>(left) + right) * 0.5;
 	}
+
 	metrics.rms = std::sqrt(sum_squares / audio.size());
 	const size_t lag = static_cast<size_t>(std::llround(sample_rate / dispatch_hz));
+
 	if (lag > 0 && lag < mono.size())
 	{
 		double cross = 0.0, left_energy = 0.0, right_energy = 0.0;
+
 		for (size_t index = 0; index + lag < mono.size(); ++index)
 		{
 			cross += mono[index] * mono[index + lag];
 			left_energy += mono[index] * mono[index];
 			right_energy += mono[index + lag] * mono[index + lag];
 		}
+
 		const double denominator = std::sqrt(left_energy * right_energy);
 		metrics.periodicity = denominator > 1e-30 ? cross / denominator : 0.0;
 	}
+
 	double real = 0.0, imaginary = 0.0, mono_energy = 0.0;
+
 	for (size_t index = 0; index < mono.size(); ++index)
 	{
 		const double angle = 2.0 * 3.14159265358979323846 * dispatch_hz * index / sample_rate;
@@ -568,6 +618,7 @@ AudioMetrics measure_audio(const std::vector<float>& audio, uint32_t sample_rate
 		imaginary -= mono[index] * std::sin(angle);
 		mono_energy += mono[index] * mono[index];
 	}
+
 	const double amplitude = mono.empty() ? 0.0 :
 		2.0 * std::sqrt(real * real + imaginary * imaginary) / mono.size();
 	const double mono_rms = mono.empty() ? 0.0 : std::sqrt(mono_energy / mono.size());
@@ -607,10 +658,13 @@ int main(int argc, char** argv)
 		print_usage();
 		return 2;
 	}
+
 	if (lowercase_extension(argv[1]) == ".mid")
 	{
 		const int result = run_smf(argc, argv);
-		if (result == 2) print_usage();
+		if (result == 2)
+			print_usage();
+
 		return result;
 	}
 
@@ -626,6 +680,7 @@ int main(int argc, char** argv)
 	double repeat_hz = 40.0;
 	uint32_t repeat_count = 128;
 	safsyn::PhaseSettings phase_settings;
+
 	for (int index = 3; index < argc; ++index)
 	{
 		const std::string option = argv[index];
@@ -663,6 +718,7 @@ int main(int argc, char** argv)
 			return 2;
 		}
 	}
+
 	if (sample_rate < 8000 || sample_rate > 384000 || voice_capacity == 0 ||
 		bank > 16383 || program > 127 || (script_name != "chords" && script_name != "repeated") ||
 		repeat_hz <= 0.0 || repeat_hz > 2000.0 || repeat_count == 0 ||
@@ -710,14 +766,18 @@ int main(int argc, char** argv)
 	uint64_t cursor = 0;
 	double render_ms = 0.0;
 	constexpr uint32_t block_size = 256;
+
 	while (cursor < total_frames)
 	{
 		while (event_index < events.size() && events[event_index].frame == cursor)
 		{
 			const Event& event = events[event_index++];
-			if (event.note_on) engine.note_on(0, event.note, event.velocity);
-			else engine.note_off(0, event.note);
+			if (event.note_on)
+				engine.note_on(0, event.note, event.velocity);
+			else
+				engine.note_off(0, event.note);
 		}
+
 		const uint64_t next_event = event_index < events.size()
 			? events[event_index].frame : total_frames;
 		const uint64_t boundary = (std::min)(total_frames,
@@ -725,6 +785,7 @@ int main(int argc, char** argv)
 		const uint32_t frames = static_cast<uint32_t>(boundary - cursor);
 		if (frames == 0)
 			continue;
+
 		const auto render_started = std::chrono::steady_clock::now();
 		engine.render_audio(audio.data() + static_cast<size_t>(cursor) * 2, frames);
 		render_ms += std::chrono::duration<double, std::milli>(
@@ -737,6 +798,7 @@ int main(int argc, char** argv)
 		std::cerr << "Could not write output WAV: " << output_path << '\n';
 		return 1;
 	}
+
 	const AudioMetrics metrics = measure_audio(audio, sample_rate, script.dispatch_hz);
 	const auto& stats = engine.stats();
 	const auto phase_stats = engine.phase_cache_stats();

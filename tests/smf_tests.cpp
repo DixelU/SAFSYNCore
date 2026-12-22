@@ -61,6 +61,7 @@ bool capture_progress(const safsyn::SmfRenderProgress& progress, void* user_data
 			preparation.completed >= capture.cancel_after_preparation)
 			return false;
 	}
+
 	capture.saw_events = capture.saw_events ||
 		progress.stage == safsyn::SmfRenderProgressStage::RenderingEvents;
 	capture.saw_tail = capture.saw_tail ||
@@ -101,8 +102,10 @@ void append_vlq(std::vector<uint8_t>& out, uint32_t value)
 	uint8_t bytes[4] = {};
 	size_t count = 0;
 	bytes[count++] = static_cast<uint8_t>(value & 0x7fU);
+
 	while ((value >>= 7) != 0)
 		bytes[count++] = static_cast<uint8_t>((value & 0x7fU) | 0x80U);
+
 	while (count != 0)
 		out.push_back(bytes[--count]);
 }
@@ -121,12 +124,14 @@ std::vector<uint8_t> make_smf(uint16_t format, uint16_t division,
 	append_be16(file, format);
 	append_be16(file, static_cast<uint16_t>(tracks.size()));
 	append_be16(file, division);
+
 	for (const auto& track : tracks)
 	{
 		file.insert(file.end(), {'M', 'T', 'r', 'k'});
 		append_be32(file, static_cast<uint32_t>(track.size()));
 		file.insert(file.end(), track.begin(), track.end());
 	}
+
 	return file;
 }
 
@@ -149,9 +154,13 @@ std::vector<uint8_t> running_status_fixture()
 std::vector<uint8_t> read_file(const std::filesystem::path& path)
 {
 	std::ifstream stream(path, std::ios::binary | std::ios::ate);
-	if (!stream) return {};
+	if (!stream)
+		return {};
+
 	const auto size = stream.tellg();
-	if (size < 0) return {};
+	if (size < 0)
+		return {};
+
 	std::vector<uint8_t> bytes(static_cast<size_t>(size));
 	stream.seekg(0);
 	if (!bytes.empty())
@@ -171,8 +180,10 @@ uint32_t read_le32(const std::vector<uint8_t>& bytes, size_t offset)
 uint64_t read_le64(const std::vector<uint8_t>& bytes, size_t offset)
 {
 	uint64_t result = 0;
+
 	for (size_t index = 0; index < 8; ++index)
 		result |= static_cast<uint64_t>(bytes[offset + index]) << (index * 8);
+
 	return result;
 }
 
@@ -181,8 +192,10 @@ safsyn::Soundfont make_bank(uint32_t sample_rate)
 	safsyn::Soundfont bank;
 	bank.sfz_pcm.emplace_back(sample_rate);
 	auto& pcm = bank.sfz_pcm.back();
+
 	for (uint32_t frame = 0; frame < sample_rate; ++frame)
 		pcm[frame] = static_cast<int16_t>((frame % 32 < 16 ? 1 : -1) * 8000);
+
 	safsyn::SampleRegion region;
 	region.logical_sample_id = 0x534d4654455354ULL;
 	region.pcm = pcm.data();
@@ -211,6 +224,7 @@ bool next_timed_event(safsyn::TimedMidiEvent& event, void* user_data) noexcept
 	auto& source = *static_cast<TimedEventSource*>(user_data);
 	if (source.cursor == source.events.size())
 		return false;
+
 	event = source.events[source.cursor++];
 	return true;
 }
@@ -245,8 +259,10 @@ void test_timed_source_declared_duration()
 		options, result, capture_pcm, &pcm) && result.frames_written == 500,
 		"timed MIDI source renders its complete declared duration");
 	float ending_energy = 0.0f;
+
 	for (size_t index = 400 * 2; index < pcm.samples.size(); ++index)
 		ending_energy += std::abs(pcm.samples[index]);
+
 	check(ending_energy > 0.0f,
 		"voices remain active until the declared duration when the event stream ends early");
 }
@@ -256,13 +272,16 @@ std::vector<uint8_t> render_fixture_midi(bool sustain)
 	std::vector<uint8_t> track = {0x00, 0x90, 0x3c, 0x64};
 	if (sustain)
 		track.insert(track.end(), {0x00, 0xb0, 0x40, 0x7f});
+
 	append_vlq(track, 100);
 	track.insert(track.end(), {0x80, 0x3c, 0x40});
+
 	if (sustain)
 	{
 		append_vlq(track, 50);
 		track.insert(track.end(), {0xb0, 0x40, 0x00});
 	}
+
 	append_eot(track);
 	return make_smf(0, 100, {track});
 }
@@ -271,12 +290,16 @@ std::vector<uint8_t> mass_duplicate_fixture(uint32_t count)
 {
 	std::vector<uint8_t> track;
 	track.reserve(static_cast<size_t>(count) * 8 + 16);
+
 	for (uint32_t index = 0; index < count; ++index)
 		track.insert(track.end(), {0x00, 0x90, 0x3c, 0x64});
+
 	append_vlq(track, 100);
 	track.insert(track.end(), {0x80, 0x3c, 0x40});
+
 	for (uint32_t index = 1; index < count; ++index)
 		track.insert(track.end(), {0x00, 0x80, 0x3c, 0x40});
+
 	append_eot(track);
 	return make_smf(0, 100, {track});
 }
@@ -301,6 +324,7 @@ void test_mapped_input(const std::filesystem::path& directory)
 		std::ofstream output(path, std::ios::binary);
 		output.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
 	}
+
 	safsyn::SmfFile file;
 	check(file.load(path) && file.input_bytes() == bytes.size(), "wide file path maps all SMF bytes");
 	auto copy = file;
@@ -308,12 +332,14 @@ void test_mapped_input(const std::filesystem::path& directory)
 	safsyn::MergedSmfStream stream(copy);
 	safsyn::SmfEvent event;
 	bool decoded = false;
+
 	while (stream.next(event))
 	{
 		uint16_t volume = 0;
 		if (safsyn::decode_universal_master_volume(copy, event, volume))
 			decoded = volume == 4096;
 	}
+
 	check(stream.good() && decoded, "a copy keeps the mapping and SysEx payload alive after reload");
 	check(!file.load(directory / "absent-midi-file.mid") && !file.valid() && file.input_bytes() == 0,
 		"a failed reload releases the old input");
@@ -400,8 +426,10 @@ void test_remainder_preservation()
 {
 	constexpr uint32_t event_count = 10000;
 	std::vector<uint8_t> track = {0x01, 0xb0, 0x01, 0x00};
+
 	for (uint32_t index = 1; index < event_count; ++index)
 		track.insert(track.end(), {0x01, 0x01, 0x00});
+
 	append_eot(track);
 	safsyn::SmfFile file;
 	check(file.load_bytes(make_smf(0, 1001, {track})), "long PPQN fixture loads");
@@ -464,6 +492,7 @@ void test_sysex_payload_and_master_dispatch(const std::filesystem::path& directo
 	safsyn::MergedSmfStream merged(file);
 	safsyn::SmfEvent event;
 	bool decoded = false;
+
 	while (merged.next(event))
 		if (event.kind == safsyn::SmfEventKind::SystemExclusive)
 		{
@@ -535,6 +564,7 @@ void test_analytic_ticks_before_frame_quantization()
 	safsyn::SmfAnalysis analysis;
 	check(safsyn::analyze_smf(file, analysis_options, analysis), "sub-sample tick fixture analyzes");
 	auto bank = make_bank(8000);
+
 	for (bool continuous : {false, true})
 	{
 		safsyn::SmfRenderOptions options;
@@ -547,15 +577,18 @@ void test_analytic_ticks_before_frame_quantization()
 		check(safsyn::render_smf_pcm(file, analysis, bank, options, result, capture_pcm, &pcm),
 			"sub-sample tick fixture renders");
 		safsyn::SynthEngine reference(8000, 16);
-		reference.set_soundfont(&bank); reference.set_phase_settings(options.phase);
+		reference.set_soundfont(&bank);
+		reference.set_phase_settings(options.phase);
 		const uint32_t message = 0x00643c90;
 		reference.consume_short_messages(&message, 1, 0);
 		reference.consume_short_messages(&message, 1, 1);
 		std::vector<float> expected(256);
 		reference.render_audio(expected.data(), 128);
 		bool matches = pcm.samples.size() == expected.size();
+
 		for (size_t i = 0; matches && i < expected.size(); ++i)
 			matches = std::abs(pcm.samples[i] - expected[i]) < 1e-6f;
+
 		check(matches, "SMF preserves different analytic tick identities that round to one audio frame");
 	}
 }
@@ -571,18 +604,21 @@ void test_streamed_render_determinism(const std::filesystem::path& directory)
 	safsyn::SmfAnalysis analysis;
 	check(safsyn::analyze_smf(file, analysis_options, analysis), "render fixture analyzes");
 	auto bank = make_bank(1000);
+
 	for (const bool analytic : {false, true})
 	{
 		safsyn::SmfRenderOptions first_options;
 		first_options.sample_rate = 1000;
 		first_options.tail_frames = 100;
 		first_options.block_frames = 1;
+
 		if (analytic)
 		{
 			first_options.phase.mode = safsyn::PhaseMode::Analytic;
 			first_options.phase.continuous = true;
 			first_options.phase.seed = 17;
 		}
+
 		auto second_options = first_options;
 		second_options.block_frames = 37;
 		const auto first_path = directory / (analytic ? "analytic-a.wav" : "coherent-a.wav");
@@ -736,6 +772,7 @@ void test_tail_drain(const std::filesystem::path& directory)
 	options.block_frames = 37;
 	const auto drained_path = directory / "tail-drained.wav";
 	safsyn::SmfRenderResult drained;
+
 	// The float exponential coefficient crosses the -100 dB floor on frame 11.
 	check(safsyn::render_smf_stream(file, analysis, bank, drained_path.string().c_str(),
 		options, drained) && drained.active_voices_at_end == 0 &&
@@ -843,6 +880,7 @@ void test_render_progress_and_cancellation(const std::filesystem::path& director
 			prepared_progress.preparation_total == 1,
 			"render forwards counted sample preparation before advancing audio or events");
 	}
+
 	// Distinct samples are prepared concurrently; cancelling at the first
 	// completion must stop reporting and never start the timeline.
 	for (uint64_t layer = 1; layer <= 2; ++layer)
@@ -851,6 +889,7 @@ void test_render_progress_and_cancellation(const std::filesystem::path& director
 		region.logical_sample_id = bank.regions.front().logical_sample_id + layer;
 		bank.regions.push_back(region);
 	}
+
 	ProgressCapture preparation_cancelled_progress;
 	preparation_cancelled_progress.cancel_after_preparation = 1;
 	options.progress_user_data = &preparation_cancelled_progress;
@@ -891,11 +930,13 @@ int main(int argc, char** argv)
 	test_tail_drain(directory);
 	test_stolen_tail_drain();
 	test_render_progress_and_cancellation(directory);
+
 	if (failures != 0)
 	{
 		std::cerr << failures << " SMF test(s) failed\n";
 		return 1;
 	}
+
 	std::cout << "All streaming SMF tests passed\n";
 	return 0;
 }

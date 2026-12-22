@@ -15,7 +15,10 @@ namespace
 // The baseline renderer owns wrapping, filtering, and retirement. This kernel
 // only consumes complete eight-frame runs before those boundaries. Keep every
 // position/envelope update sequential and do not contract arithmetic into FMA.
-struct Endpoints { __m256 first, second; };
+struct Endpoints
+{
+	__m256 first, second;
+};
 
 int32_t pcm_pair(const int16_t* pcm) noexcept
 {
@@ -35,7 +38,10 @@ Endpoints pcm_endpoints(const int16_t* pcm, const uint32_t* index) noexcept
 		_mm256_mul_ps(scale, _mm256_cvtepi32_ps(_mm256_srai_epi32(pairs, 16)))};
 }
 
-struct Adjacent { __m256i first, second; };
+struct Adjacent
+{
+	__m256i first, second;
+};
 
 // Scalar paired loads outperform hardware gathers on the target hybrid CPU.
 // Each 64-bit load supplies both interpolation endpoints without overreading.
@@ -45,6 +51,7 @@ Adjacent adjacent_endpoints(const void* values, const uint32_t* index) noexcept
 	auto pair = [&](size_t i) {
 		return _mm_loadl_epi64(reinterpret_cast<const __m128i*>(bytes + size_t{index[i]} * 4));
 	};
+
 	const auto a = _mm_castsi128_ps(_mm_unpacklo_epi64(pair(0), pair(1)));
 	const auto b = _mm_castsi128_ps(_mm_unpacklo_epi64(pair(2), pair(3)));
 	const auto c = _mm_castsi128_ps(_mm_unpacklo_epi64(pair(4), pair(5)));
@@ -109,24 +116,36 @@ bool envelope_frames(uint32_t rate, RenderCohort& cohort, __m256& envelope) noex
 		envelope = _mm256_set1_ps(cohort.env);
 		return true;
 	}
+
 	alignas(32) float values[8];
+
 	if (cohort.stage == CohortStage::Release)
 	{
-		if (cohort.finish_attack) return false;
+		if (cohort.finish_attack)
+			return false;
+
 		float value = cohort.env;
+
 		for (auto& sample : values)
 		{
 			value *= cohort.release_coefficient;
-			if (!(value > 1.0e-5f)) return false;
+			if (!(value > 1.0e-5f))
+				return false;
+
 			sample = value;
 		}
+
 		cohort.env = value;
 	}
 	else
 	{
-		if (cohort.stage == CohortStage::Off) return false;
-		for (auto& sample : values) sample = advance_envelope(rate, cohort);
+		if (cohort.stage == CohortStage::Off)
+			return false;
+
+		for (auto& sample : values)
+			sample = advance_envelope(rate, cohort);
 	}
+
 	envelope = _mm256_load_ps(values);
 	return true;
 }
@@ -148,6 +167,7 @@ uint32_t render_frames(SynthEngine& owner, RenderCohort& cohort, float* out,
 	[[maybe_unused]] const auto protect = phase.protected_frames();
 
 	uint32_t frame = 0;
+
 	for (; frames - frame >= 8; frame += 8)
 	{
 		const double p0 = cohort.pos;
@@ -155,20 +175,27 @@ uint32_t render_frames(SynthEngine& owner, RenderCohort& cohort, float* out,
 		const double p3 = p2 + increment, p4 = p3 + increment;
 		const double p5 = p4 + increment, p6 = p5 + increment;
 		const double p7 = p6 + increment, p8 = p7 + increment;
-		if (!(p0 >= 0.0 && p7 < end - 1.0 && p8 < end)) break;
+		if (!(p0 >= 0.0 && p7 < end - 1.0 && p8 < end))
+			break;
+
 		if constexpr (analytic)
-			if (p0 < protect) break;
+			if (p0 < protect)
+				break;
+
 		const uint32_t indices[] = {static_cast<uint32_t>(p0), static_cast<uint32_t>(p1),
 			static_cast<uint32_t>(p2), static_cast<uint32_t>(p3), static_cast<uint32_t>(p4),
 			static_cast<uint32_t>(p5), static_cast<uint32_t>(p6), static_cast<uint32_t>(p7)};
 		__m256 envelope;
-		if (!envelope_frames(owner.sample_rate(), cohort, envelope)) break;
+		if (!envelope_frames(owner.sample_rate(), cohort, envelope))
+			break;
+
 		const auto fraction = _mm256_setr_ps(static_cast<float>(p0 - indices[0]),
 			static_cast<float>(p1 - indices[1]), static_cast<float>(p2 - indices[2]),
 			static_cast<float>(p3 - indices[3]), static_cast<float>(p4 - indices[4]),
 			static_cast<float>(p5 - indices[5]), static_cast<float>(p6 - indices[6]),
 			static_cast<float>(p7 - indices[7]));
 		Endpoints left, right;
+
 		if constexpr (Stereo && !Planar)
 		{
 			const auto [first, second] = adjacent_endpoints(region.pcm, indices);
@@ -183,17 +210,21 @@ uint32_t render_frames(SynthEngine& owner, RenderCohort& cohort, float* out,
 			left = pcm_endpoints(region.pcm, indices);
 			if constexpr (Planar) right = pcm_endpoints(region.pcm_right, indices);
 		}
+
 		Endpoints qleft{_mm256_setzero_ps(), _mm256_setzero_ps()}, qright = qleft;
+
 		if constexpr (analytic)
 		{
 			qleft = quadrature_endpoints(ql, indices);
 			if constexpr (Stereo) qright = quadrature_endpoints(qr, indices);
 		}
+
 		auto interpolate = [&](Endpoints x, Endpoints q, const SourceWeights<Source>& weights) {
 			const auto first = weights.apply(x.first, q.first);
 			const auto second = weights.apply(x.second, q.second);
 			return _mm256_add_ps(first, _mm256_mul_ps(_mm256_sub_ps(second, first), fraction));
 		};
+
 		const auto sample_l = interpolate(left, qleft, left_weights);
 		auto sample_r = sample_l;
 		if constexpr (Stereo) sample_r = interpolate(right, qright, right_weights);
@@ -207,14 +238,19 @@ uint32_t render_frames(SynthEngine& owner, RenderCohort& cohort, float* out,
 			_mm256_permute2f128_ps(low, high, 0x31)));
 		cohort.pos = p8;
 	}
+
 	return frame;
 }
 
 template<VectorSource Source>
 VectorKernel layout_kernel(const SampleRegion& region) noexcept
 {
-	if (region.channels != 2) return &render_frames<Source, false, false>;
-	if (region.pcm_right) return &render_frames<Source, true, true>;
+	if (region.channels != 2)
+		return &render_frames<Source, false, false>;
+
+	if (region.pcm_right)
+		return &render_frames<Source, true, true>;
+
 	return &render_frames<Source, true, false>;
 }
 }
@@ -223,9 +259,12 @@ VectorKernel avx2_kernel(VectorSource source, const SampleRegion& region) noexce
 {
 	switch (source)
 	{
-	case VectorSource::CoherentSum: return layout_kernel<VectorSource::CoherentSum>(region);
-	case VectorSource::AnalyticSum: return layout_kernel<VectorSource::AnalyticSum>(region);
-	default: return nullptr;
+	case VectorSource::CoherentSum:
+		return layout_kernel<VectorSource::CoherentSum>(region);
+	case VectorSource::AnalyticSum:
+		return layout_kernel<VectorSource::AnalyticSum>(region);
+	default:
+		return nullptr;
 	}
 }
 
@@ -267,6 +306,7 @@ uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohor
 	const __m128 amp_pair = _mm_setr_ps(first_amplitude, first_amplitude, second_amplitude, second_amplitude);
 
 	uint32_t frame = 0;
+
 	for (; frame < frames; ++frame)
 	{
 		const double pos_a = first.pos;
@@ -276,12 +316,15 @@ uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohor
 		if (!(pos_a >= 0.0 && pos_a < end_a - 1.0 && next_a < end_a &&
 			pos_b >= 0.0 && pos_b < end_b - 1.0 && next_b < end_b))
 			break;
+
 		if (first.stage == CohortStage::Off || (first.stage == CohortStage::Release &&
 			!first.finish_attack && !(first.env * first.release_coefficient > 1.0e-5f)))
 			break;
+
 		if (second.stage == CohortStage::Off || (second.stage == CohortStage::Release &&
 			!second.finish_attack && !(second.env * second.release_coefficient > 1.0e-5f)))
 			break;
+
 		const float env_a = advance_envelope(owner.sample_rate(), first);
 		const float env_b = advance_envelope(owner.sample_rate(), second);
 		const uint32_t ia = static_cast<uint32_t>(pos_a);
@@ -298,6 +341,7 @@ uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohor
 				_mm_cvtsi32_si128(pcm_pair(rb.pcm_right + ib)));
 			__m128 quad_a = _mm_setzero_ps();
 			__m128 quad_b = _mm_setzero_ps();
+
 			if (analytic)
 			{
 				const __m128 left_a = _mm_castsi128_ps(_mm_loadl_epi64(
@@ -311,10 +355,12 @@ uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohor
 				quad_a = _mm_unpacklo_ps(left_a, right_a);
 				quad_b = _mm_unpacklo_ps(left_b, right_b);
 			}
+
 			auto make_pcm = [&](__m128i packed) {
 				return _mm_mul_ps(_mm_set1_ps(1.0f / 32768.0f),
 					_mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpacklo_epi16(packed, packed), 16)));
 			};
+
 			const __m128 pcm_a = make_pcm(pcm_pair_a);
 			const __m128 pcm_b = make_pcm(pcm_pair_b);
 			first_a = _mm_movelh_ps(pcm_a, quad_a);
@@ -322,6 +368,7 @@ uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohor
 			first_b = _mm_movelh_ps(pcm_b, quad_b);
 			second_b = _mm_movehl_ps(quad_b, pcm_b);
 		}
+
 		(void)scale;
 		const __m256 first_v = join(first_a, first_b);
 		const __m256 second_v = join(second_a, second_b);
@@ -339,6 +386,7 @@ uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohor
 		const __m128 original_pair = _mm_movelh_ps(filtered_a, filtered_b);
 		const __m256d original = _mm256_cvtps_pd(original_pair);
 		__m256d result = _mm256_mul_pd(original, count_pair);
+
 		if (analytic)
 		{
 			const __m128 quad_a = _mm_movehl_ps(filtered_a, filtered_a);
@@ -347,6 +395,7 @@ uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohor
 			result = _mm256_add_pd(result, _mm256_sub_pd(_mm256_mul_pd(original, cosine_pair),
 				_mm256_mul_pd(_mm256_cvtps_pd(quad_pair), sine_pair)));
 		}
+
 		__m128 mixed = _mm256_cvtpd_ps(result);
 		mixed = _mm_mul_ps(_mm_mul_ps(mixed, gain_pair), amp_pair);
 		float* destination = out + static_cast<size_t>(frame) * 2;
@@ -360,6 +409,7 @@ uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohor
 		first.pos = next_a;
 		second.pos = next_b;
 	}
+
 	if (frame != 0)
 	{
 		alignas(32) float h1[8];
@@ -370,6 +420,7 @@ uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohor
 		first.phase.original_filter.z2 = {h2[0], h2[1]};
 		second.phase.original_filter.z1 = {h1[4], h1[5]};
 		second.phase.original_filter.z2 = {h2[4], h2[5]};
+
 		if (analytic)
 		{
 			first.phase.quadrature_filter.z1 = {h1[2], h1[3]};
@@ -378,14 +429,22 @@ uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohor
 			second.phase.quadrature_filter.z2 = {h2[6], h2[7]};
 		}
 	}
+
 	return frame;
 }
 } // namespace safsyn::detail
 #else
 namespace safsyn::detail
 {
-VectorKernel avx2_kernel(VectorSource, const SampleRegion&) noexcept { return nullptr; }
+VectorKernel avx2_kernel(VectorSource, const SampleRegion&) noexcept
+{
+	return nullptr;
+}
+
 uint32_t avx2_filtered_pair(SynthEngine&, RenderCohort&, RenderCohort&, float*, uint32_t,
-	double, bool, float, double, bool, float, bool) noexcept { return 0; }
+	double, bool, float, double, bool, float, bool) noexcept
+{
+	return 0;
+}
 }
 #endif

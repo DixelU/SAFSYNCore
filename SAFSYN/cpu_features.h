@@ -13,11 +13,17 @@ inline bool avx2_available() noexcept
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 	int registers[4];
 	__cpuidex(registers, 0, 0);
-	if (registers[0] < 7) return false;
+	if (registers[0] < 7)
+		return false;
+
 	__cpuidex(registers, 1, 0);
 	constexpr int avx_and_osxsave = (1 << 28) | (1 << 27);
-	if ((registers[2] & avx_and_osxsave) != avx_and_osxsave) return false;
-	if ((_xgetbv(0) & 6) != 6) return false;
+	if ((registers[2] & avx_and_osxsave) != avx_and_osxsave)
+		return false;
+
+	if ((_xgetbv(0) & 6) != 6)
+		return false;
+
 	__cpuidex(registers, 7, 0);
 	return (registers[1] & (1 << 5)) != 0;
 #elif defined(__x86_64__) || defined(__i386__)
