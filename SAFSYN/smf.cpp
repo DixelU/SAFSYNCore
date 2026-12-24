@@ -1062,15 +1062,14 @@ bool analyze_smf(const SmfFile& file, const SmfAnalysisOptions& options,
 						analysis.controller_trace.size() < options.controller_trace_limit)
 					{
 						analysis.controller_trace.push_back({scheduled.event.tick, scheduled.sample,
-							scheduled.event.track, scheduled.event.ordinal, channel,
-							scheduled.event.data1, scheduled.event.data2,
-							static_cast<uint16_t>((controller_values[channel][7] << 7) |
+							scheduled.event.ordinal, active_channel_notes_before, active_channel_notes[channel],
+									static_cast<uint16_t>((controller_values[channel][7] << 7) |
 								controller_values[channel][39]),
 							static_cast<uint16_t>((controller_values[channel][10] << 7) |
 								controller_values[channel][42]),
 							static_cast<uint16_t>((controller_values[channel][11] << 7) |
-								controller_values[channel][43]), active_channel_notes_before,
-							active_channel_notes[channel], sustain[channel]});
+								controller_values[channel][43]),
+							channel, scheduled.event.data1, scheduled.event.data2, sustain[channel]});
 					}
 				}
 				else if (command == 0xc0)
@@ -1142,9 +1141,9 @@ bool analyze_smf(const SmfFile& file, const SmfAnalysisOptions& options,
 		analysis.estimated_output_bytes = data_size[0] + header_bytes;
 		analysis.bank_program_usage.reserve(usage.size());
 		for (const auto& [key, count] : usage)
-			analysis.bank_program_usage.push_back({static_cast<uint8_t>(key >> 21),
-				static_cast<uint16_t>((key >> 7) & 0x3fffU), static_cast<uint8_t>(key & 0x7fU),
-				count});
+			analysis.bank_program_usage.push_back({count,
+				static_cast<uint16_t>((key >> 7) & 0x3fffU), static_cast<uint8_t>(key >> 21),
+				static_cast<uint8_t>(key & 0x7fU)});
 		for (size_t channel = 0; channel < 16; ++channel)
 			for (size_t controller = 0; controller < 128; ++controller)
 				if (controller_seen[channel][controller])

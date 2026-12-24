@@ -274,7 +274,6 @@ void print_smf_analysis(const safsyn::SmfAnalysis& analysis, uint32_t sample_rat
 			<< " tick=" << entry.tick
 			<< " sample=" << entry.sample
 			<< " seconds=" << static_cast<double>(entry.sample) / sample_rate
-			<< " track=" << entry.track
 			<< " ordinal=" << entry.ordinal
 			<< " channel=" << static_cast<unsigned>(entry.channel + 1)
 			<< " cc=" << static_cast<unsigned>(entry.controller)

@@ -1132,7 +1132,7 @@ void SynthEngine::consume_short_messages(
 			++i;
 
 		cohort_engine_->enqueue_note_run(*this,
-			{message, static_cast<uint32_t>(i - start), onset_identity});
+			NoteRun{ .onset_identity = onset_identity, .message = message, .count = static_cast<uint32_t>(i - start) });
 	}
 
 	if (!batch_dispatch_)

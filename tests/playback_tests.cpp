@@ -899,7 +899,7 @@ void lifecycle_and_limiter_test()
 	}
 
 	auto config = options();
-	config.mastering = {-3, true, -1, 5, 100};
+	config.mastering = {-3, -1.0, 5.0, 100.0, true};
 	safsyn::BufferedSynth loud(bank(), config, file(51911));
 	loud.start();
 	const auto audio = collect(loud);
