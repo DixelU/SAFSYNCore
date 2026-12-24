@@ -86,6 +86,7 @@ struct BufferedSynth::Impl
 	// frames minus seconds since `epoch` times the rate. Resets count reads
 	// that came up short, after which the stream is no longer where it was.
 	const MidiClock::time_point epoch = MidiClock::now();
+
 	std::atomic<double> audio_clock{0.0};
 	std::atomic<uint64_t> audio_clock_reports{0}, audio_clock_resets{0};
 

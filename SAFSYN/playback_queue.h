@@ -20,7 +20,8 @@ namespace safsyn::detail
 
 // Bounded sequence-number queue: multiple producers, single consumer. A
 // preempted producer can temporarily stall consumption, never the audio thread.
-template<class T> class MidiQueue
+template<class T>
+class MidiQueue
 {
 	struct Cell
 	{

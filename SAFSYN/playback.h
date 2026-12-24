@@ -19,12 +19,15 @@ using MidiClock = std::chrono::steady_clock;
 
 struct PlaybackOptions
 {
-	uint32_t sample_rate = 48000;
-	uint32_t block_frames = 256;
-	uint32_t buffer_frames = 4096;
 	size_t maximum_cohorts = 4096; // Required finite live safety ceiling.
 	size_t render_threads = 0; // Auto: every logical CPU but two, at most 64.
 	size_t midi_queue_capacity = 262144;
+	uint32_t sample_rate = 48000;
+	uint32_t block_frames = 256;
+	uint32_t buffer_frames = 4096;
+	uint32_t live_event_grid_frames = 1;
+	uint16_t initial_bank = 0;
+	uint8_t initial_program = 0;
 	// Live input only. When the producer has used up half of the audio ring,
 	// drop the quietest note-ons (and their note-offs) instead of falling
 	// behind. Off keeps every event and lets sustained overload delay playback.
@@ -34,15 +37,13 @@ struct PlaybackOptions
 	// limiter lookahead, and a margin that adapts to late senders. Frames are
 	// rounded down to this grid, which coarsens towards the block size while
 	// rendering is busy. 0 applies queued events at the next block start.
-	uint32_t live_event_grid_frames = 1;
-	uint16_t initial_bank = 0;
-	uint8_t initial_program = 0;
+
 	uint32_t maximum_tail_seconds = 10;
 	PhaseSettings phase;
 	uint64_t maximum_phase_cache_bytes = uint64_t{2048} * 1024 * 1024;
 	// Persistent analytic quadrature cache (PhasePreparationOptions); empty disables.
 	std::filesystem::path phase_disk_cache_directory;
-	MasteringSettings mastering{-12.0, true, -1.0, 5.0, 100.0};
+	MasteringSettings mastering{-12.0, -1.0, 5.0, 100.0, true};
 };
 
 struct PlaybackStats
@@ -50,30 +51,36 @@ struct PlaybackStats
 	RenderStats engine;
 	PhaseCacheStats phase;
 	PhasePreparationProgress preparation;
-	bool preparing = false;
 	double preparation_ms = 0.0;
+
 	uint64_t scheduled_events = 0;
 	uint64_t consumed_frames = 0;
 	uint64_t underrun_frames = 0;
 	uint64_t underruns = 0;
 	uint64_t rejected_midi_events = 0;
 	uint64_t shed_notes = 0; // Note-ons dropped by overload shedding.
+
 	uint64_t late_midi_events = 0; // Timed live events that arrived after their frame.
 	double live_margin_ms = 0.0; // Current adaptive part of the live event delay.
-	uint32_t live_grid_frames = 0; // Current live event grid; 0 before the first block.
 	size_t live_peak_block_events = 0; // Most live messages dispatched in a single block.
 	uint64_t live_limited_blocks = 0; // Blocks that left due events pending at the dispatch limit.
 	uint64_t midi_recoveries = 0;
 	uint64_t safety_clamped_samples = 0;
+
 	size_t active_voices = 0;
 	size_t active_cohorts = 0;
 	size_t buffered_frames = 0;
 	size_t render_threads = 1;
+
 	double render_load = 0.0; // Work time / produced audio duration, latest block.
+	std::string error;
+
+	uint32_t live_grid_frames = 0; // Current live event grid; 0 before the first block.
+
 	float raw_peak = 0.0f;
+	bool preparing = false;
 	bool ready = false;
 	bool finished = false;
-	std::string error;
 };
 
 // One render producer owns the engine and its persistent cohort workers. One
@@ -83,8 +90,11 @@ struct PlaybackStats
 class BufferedSynth
 {
 public:
-	BufferedSynth(std::shared_ptr<const Soundfont> bank, const PlaybackOptions& options,
+	BufferedSynth(
+		std::shared_ptr<const Soundfont> bank,
+		const PlaybackOptions& options,
 		std::shared_ptr<const SmfFile> midi = {});
+
 	~BufferedSynth();
 	BufferedSynth(const BufferedSynth&) = delete;
 	BufferedSynth& operator=(const BufferedSynth&) = delete;

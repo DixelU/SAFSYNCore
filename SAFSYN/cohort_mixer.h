@@ -214,16 +214,16 @@ struct RenderCohort
 	uint8_t note = 0;
 	uint8_t velocity = 0;
 	uint8_t channel = 0;
-	double pos = 0.0;
-	double base_inc = 0.0;
 	bool loop_dir_fwd = true;
 	CohortStage stage = CohortStage::Off;
-	float env = 0.0f;
-	float env_inc = 0.0f;
-	float release_coefficient = 0.0f;
 	bool release_override = false;
 	// Released during its attack: the attack still runs to full level first.
 	bool finish_attack = false;
+	double pos = 0.0;
+	double base_inc = 0.0;
+	float env = 0.0f;
+	float env_inc = 0.0f;
+	float release_coefficient = 0.0f;
 	uint32_t hold_samples_left = 0;
 	float gain_l = 0.0f;
 	float gain_r = 0.0f;
@@ -311,11 +311,14 @@ static inline float advance_envelope(uint32_t sample_rate, RenderCohort& cohort)
 enum class VectorSource : uint8_t { Coherent, CoherentSum, AnalyticSingle, AnalyticSum };
 using VectorKernel = uint32_t (*)(SynthEngine&, RenderCohort&, float*, uint32_t,
 	double, bool, float) noexcept;
+
 VectorKernel avx2_kernel(VectorSource source, const SampleRegion& region) noexcept;
 // Two filtered planar-stereo cohorts in one AVX2 pass; each lane keeps the
 // scalar filtered-kernel operation order for its own cohort.
+
 uint32_t avx2_filtered_pair(SynthEngine& owner, RenderCohort& first, RenderCohort& second,
 	float* out, uint32_t frames, double first_increment, bool first_valid_loop,
 	float first_amplitude, double second_increment, bool second_valid_loop,
 	float second_amplitude, bool analytic) noexcept;
+
 } // namespace safsyn::detail

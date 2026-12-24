@@ -30,7 +30,6 @@ struct SampleRegion
 	uint8_t hi_key = 127;
 	uint8_t lo_vel = 0;
 	uint8_t hi_vel = 127;
-	uint8_t root_key = 60;
 
 	// Audio is signed 16-bit PCM. Stereo is interleaved unless pcm_right points
 	// at a separate right plane. Soundfont owns the storage for an engine render.
@@ -38,16 +37,21 @@ struct SampleRegion
 	// Linked SF2 stereo is planar in the smpl pool; pcm_right identifies that
 	// representation. Stereo SFZ/WAV data remains interleaved with this null.
 	const int16_t* pcm_right = nullptr;
+
 	uint32_t pcm_len = 0;
 	uint32_t sample_rate = 44100;
+
 	uint8_t channels = 1;
+	uint8_t root_key = 60;
+
+	LoopMode loop_mode = LoopMode::None;
 
 	uint32_t loop_start = 0;
 	uint32_t loop_end = 0;
-	LoopMode loop_mode = LoopMode::None;
 
 	int16_t coarse_tune = 0;
 	int16_t fine_tune = 0;
+	uint16_t exclusive_class = 0;
 	uint16_t scale_tuning = 100;
 
 	float attack = 0.001f;
@@ -61,16 +65,17 @@ struct SampleRegion
 	// Absolute cents and centibels, after combining SF2 zone generators.
 	float filter_cutoff_cents = 13500.0f;
 	float filter_resonance_cb = 0.0f;
-	uint16_t exclusive_class = 0;
 };
 
 struct PresetInfo
 {
-	uint16_t bank = 0;
-	uint16_t program = 0;
 	std::string name;
+
 	size_t first_region = 0;
 	size_t region_count = 0;
+
+	uint16_t bank = 0;
+	uint16_t program = 0;
 };
 
 struct Soundfont
@@ -131,9 +136,9 @@ struct RegionIndex;
 // One consecutive run of identical short messages for batched note dispatch.
 struct NoteRun
 {
+	uint64_t onset_identity = 0;
 	uint32_t message = 0;
 	uint32_t count = 0;
-	uint64_t onset_identity = 0;
 };
 
 class SynthEngine
@@ -221,28 +226,28 @@ private:
 		enum class Stage : uint8_t { Off, Attack, Hold, Decay, Sustain, Release };
 
 		const SampleRegion* region = nullptr;
+		Stage stage = Stage::Off;
 		uint8_t note = 0;
 		uint8_t velocity = 0;
 		uint8_t channel = 0;
+		bool release_override = false;
+		bool loop_dir_fwd = true;
+		bool note_off_pending = false;
+		// Released during its attack: the attack still runs to full level first.
+		bool finish_attack = false;
 		double pos = 0.0;
 		double base_inc = 0.0;
-		bool loop_dir_fwd = true;
-		Stage stage = Stage::Off;
 		float env = 0.0f;
 		float env_inc = 0.0f;
 		float release_coefficient = 0.0f;
-		bool release_override = false;
-		// Released during its attack: the attack still runs to full level first.
-		bool finish_attack = false;
 		uint32_t hold_samples_left = 0;
 		float gain_l = 0.0f;
 		float gain_r = 0.0f;
 		detail::GainRamp gain_ramp;
-		bool note_off_pending = false;
-		uint64_t serial = 0;
-		PhaseVoiceState phase;
-		detail::FilterRamp filter;
 		detail::StereoFilterState filter_state;
+		detail::FilterRamp filter;
+		PhaseVoiceState phase;
+		uint64_t serial = 0;
 
 		bool active() const noexcept { return stage != Stage::Off; }
 	};
@@ -280,43 +285,39 @@ private:
 
 	Voice* allocate_voice(uint8_t request_channel, uint8_t request_note) noexcept;
 	double compute_base_increment(const SampleRegion& region, uint8_t note) const noexcept;
-	void compute_gains(const SampleRegion& region, uint8_t channel, uint8_t velocity,
-		float& left, float& right) const noexcept;
+	void compute_gains(const SampleRegion& region, uint8_t channel, uint8_t velocity, float& left, float& right) const noexcept;
 	// Region/channel-only derivatives used by the cohort dispatch caches. The
 	// pan cosine/sine exclude velocity and attenuation so one entry serves every
 	// note while preserving the original multiplication order.
-	void prepare_region_gains(const SampleRegion& region, uint8_t channel,
-		float& left, float& right) const noexcept;
-	detail::FilterCoefficients prepare_region_filter(const SampleRegion& region,
-		uint8_t channel) const noexcept;
+	void prepare_region_gains(const SampleRegion& region, uint8_t channel, float& left, float& right) const noexcept;
+	detail::FilterCoefficients prepare_region_filter(const SampleRegion& region, uint8_t channel) const noexcept;
 	float release_seconds(const SampleRegion& region, uint8_t channel) const noexcept;
 	float velocity_amplitude(uint8_t velocity) const noexcept;
 	float release_coefficient(float seconds) const noexcept;
-	detail::FilterCoefficients filter_coefficients(const SampleRegion& region,
-		uint8_t channel) const noexcept;
+	detail::FilterCoefficients filter_coefficients(const SampleRegion& region, uint8_t channel) const noexcept;
 	void update_channel_filters(uint8_t channel) noexcept;
 	void update_channel_releases(uint8_t channel) noexcept;
-	void begin_release(Voice& voice, float seconds_override = -1.0f,
-		bool finish_attack = false) noexcept;
+	void begin_release(Voice& voice, float seconds_override = -1.0f, bool finish_attack = false) noexcept;
 	void begin_envelope(Voice& voice) noexcept;
 	float advance_envelope(Voice& voice) noexcept;
+
 	float channel_amplitude(uint8_t channel) const noexcept
 	{
 		return channels_[channel].volume * channels_[channel].expression * master_volume_;
 	}
+
 	uint32_t gain_ramp_frames() const noexcept;
 	// Sounding voices ramp from previous_amplitude and their old pan gains to
 	// the channel's current values. Pan gains are recomputed only if pan moved.
-	void update_channel_voice_gains(uint8_t channel, float previous_amplitude,
-		bool pan_changed) noexcept;
+	void update_channel_voice_gains(uint8_t channel, float previous_amplitude, bool pan_changed) noexcept;
 	void update_channel_pitch_bend(uint8_t channel) noexcept;
 	void all_notes_off(uint8_t channel) noexcept;
 	void all_sound_off(uint8_t channel) noexcept;
 	void silence_all() noexcept;
 	// Prepared preset/key candidates in original region order. Null means that
 	// preparation ran out of memory and callers must use the reference scan.
-	const std::vector<size_t>* region_candidates(uint16_t bank, uint8_t program,
-		uint8_t note) const noexcept;
+	const std::vector<size_t>* region_candidates(uint16_t bank, uint8_t program, uint8_t note) const noexcept;
+
 	friend class CohortEngine;
 	friend struct CohortEngineState;
 	friend struct CohortShardState;
@@ -343,8 +344,7 @@ private:
 	// note-on even when nothing changed. Keyed by region address (stable for the
 	// lifetime of a loaded soundfont) plus channel, and velocity for gains.
 	mutable std::array<std::unordered_map<uint64_t, std::array<float, 2>>, 16> gain_cache_;
-	mutable std::array<std::unordered_map<uint64_t, detail::FilterCoefficients>, 16>
-		filter_cache_;
+	mutable std::array<std::unordered_map<uint64_t, detail::FilterCoefficients>, 16> filter_cache_;
 };
 
 } // namespace safsyn

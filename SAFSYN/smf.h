@@ -28,10 +28,10 @@ struct SmfHeader
 	uint16_t format = 0;
 	uint16_t track_count = 0;
 	uint16_t division = 0;
-	bool smpte = false;
 	uint16_t ppqn = 0;
 	int8_t smpte_code = 0;
 	uint8_t ticks_per_frame = 0;
+	bool smpte = false;
 };
 
 enum class SmfEventKind : uint8_t
@@ -47,8 +47,8 @@ struct SmfEvent
 {
 	uint64_t tick = 0;
 	uint64_t ordinal = 0;
-	uint32_t track = 0;
 	uint64_t byte_offset = 0;
+	uint64_t payload_offset = 0;
 	SmfEventKind kind = SmfEventKind::Meta;
 	uint8_t status = 0;
 	uint8_t data1 = 0;
@@ -56,7 +56,7 @@ struct SmfEvent
 	uint8_t data_size = 0;
 	uint8_t meta_type = 0;
 	uint32_t tempo_us_per_quarter = 0;
-	uint64_t payload_offset = 0;
+	uint32_t track = 0;
 	uint32_t payload_size = 0;
 };
 
@@ -81,11 +81,11 @@ private:
 	std::span<const uint8_t> bytes() const noexcept;
 
 	SmfHeader header_;
+	bool valid_ = false;
 	std::vector<uint8_t> owned_bytes_;
 	std::shared_ptr<const dixelu::memory_mapped_file_reader> mapping_;
 	std::vector<TrackSpan> tracks_;
 	std::vector<SmfDiagnostic> diagnostics_;
-	bool valid_ = false;
 
 	friend class MergedSmfStream;
 };
@@ -138,10 +138,10 @@ private:
 
 struct SmfBankProgramUsage
 {
-	uint8_t channel = 0;
-	uint16_t bank = 0;
-	uint8_t program = 0;
 	uint64_t note_ons = 0;
+	uint16_t bank = 0;
+	uint8_t channel = 0;
+	uint8_t program = 0;
 };
 
 struct SmfGroupHistogramEntry
@@ -153,31 +153,34 @@ struct SmfGroupHistogramEntry
 
 struct SmfControllerUsage
 {
-	uint8_t channel = 0;
-	uint8_t controller = 0;
-	uint8_t minimum_value = 127;
-	uint8_t maximum_value = 0;
 	uint64_t events = 0;
 	uint64_t first_tick = 0;
 	uint64_t last_tick = 0;
 	uint64_t first_sample = 0;
 	uint64_t last_sample = 0;
+
+	uint8_t channel = 0;
+	uint8_t controller = 0;
+	uint8_t minimum_value = 127;
+	uint8_t maximum_value = 0;
 };
 
 struct SmfControllerTraceEntry
 {
 	uint64_t tick = 0;
 	uint64_t sample = 0;
-	uint32_t track = 0;
 	uint64_t ordinal = 0;
-	uint8_t channel = 0;
-	uint8_t controller = 0;
-	uint8_t value = 0;
+
+	uint64_t active_channel_notes_before = 0;
+	uint64_t active_channel_notes = 0;
+
 	uint16_t volume = 0;
 	uint16_t pan = 0;
 	uint16_t expression = 0;
-	uint64_t active_channel_notes_before = 0;
-	uint64_t active_channel_notes = 0;
+
+	uint8_t channel = 0;
+	uint8_t controller = 0;
+	uint8_t value = 0;
 	bool sustain = false;
 };
 
@@ -199,7 +202,9 @@ struct SmfAnalysisOptions
 struct SmfAnalysis
 {
 	SmfHeader header;
+
 	uint32_t sample_rate = 0;
+
 	uint64_t input_bytes = 0;
 	uint64_t total_events = 0;
 	uint64_t channel_events = 0;
@@ -228,7 +233,9 @@ struct SmfAnalysis
 	uint64_t estimated_peak_same_onset_cohorts = 0;
 	double estimated_same_onset_compression_ratio = 0.0;
 	size_t parser_state_bytes = 0;
+
 	bool requires_rf64 = false;
+
 	std::vector<SmfBankProgramUsage> bank_program_usage;
 	std::vector<SmfControllerUsage> controller_usage;
 	std::vector<SmfControllerTraceEntry> controller_trace;

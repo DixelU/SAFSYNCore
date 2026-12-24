@@ -23,12 +23,12 @@ enum class PhaseMode : uint8_t
 
 struct PhaseSettings
 {
-	PhaseMode mode = PhaseMode::Coherent;
-	float strength = 1.0f;
 	uint64_t seed = 0;
-	uint32_t pool_size = 64;
-	bool continuous = false;
+	float strength = 1.0f;
 	float preserve_attack_ms = 0.0f;
+	uint32_t pool_size = 64;
+	PhaseMode mode = PhaseMode::Coherent;
+	bool continuous = false;
 };
 
 struct PhaseCacheStats
@@ -39,9 +39,9 @@ struct PhaseCacheStats
 	uint64_t cache_bytes = 0;
 	uint64_t assignments = 0;
 	uint64_t failures = 0;
-	double preprocessing_ms = 0.0;
 	uint64_t disk_loaded_samples = 0; // Quadratures read from the disk cache.
 	uint64_t disk_written_bytes = 0;
+	double preprocessing_ms = 0.0;
 };
 
 struct PhasePreparationProgress
@@ -72,7 +72,6 @@ struct PhaseVoiceState
 {
 	enum class Kind : uint8_t { Coherent, Analytic };
 
-	Kind kind = Kind::Coherent;
 	const float* quadrature_left = nullptr;
 	const float* quadrature_right = nullptr;
 	float cosine = 1.0f;
@@ -81,6 +80,8 @@ struct PhaseVoiceState
 	float scale_right = 1.0f;
 	uint32_t attack_hold_frames = 0;
 	uint32_t attack_fade_frames = 0;
+
+	Kind kind = Kind::Coherent;
 
 	// First sample index at which apply() returns the rotated value directly.
 	uint32_t protected_frames() const noexcept { return attack_hold_frames + attack_fade_frames; }

@@ -26,6 +26,7 @@ namespace safsyn
 {
 namespace
 {
+
 using detail::invalid_index;
 using detail::StableHandle;
 using detail::PhaseAggregate;

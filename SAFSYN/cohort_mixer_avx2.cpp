@@ -446,5 +446,6 @@ uint32_t avx2_filtered_pair(SynthEngine&, RenderCohort&, RenderCohort&, float*, 
 {
 	return 0;
 }
+
 }
 #endif

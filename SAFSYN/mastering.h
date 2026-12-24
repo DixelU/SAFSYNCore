@@ -11,10 +11,10 @@ namespace safsyn
 struct MasteringSettings
 {
 	double output_gain_db = 0.0;
-	bool limiter_enabled = false;
 	double limiter_ceiling_db = -0.3;
 	double limiter_lookahead_ms = 5.0;
 	double limiter_release_ms = 100.0;
+	bool limiter_enabled = false;
 
 	bool active() const noexcept { return limiter_enabled || output_gain_db != 0.0; }
 };
